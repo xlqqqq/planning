@@ -7,4 +7,4 @@ data/
 .vercel/
 
 # 本地部署笔记，不公开提交
-README.md
+PRIVATE_DEPLOYMENT.md
