@@ -13,6 +13,7 @@ button{color:inherit}
 .topbar-left,.topbar-right{display:flex;align-items:center;gap:14px;min-width:0}
 .topbar-left{flex:1}
 .top-menu{border:0;background:transparent;color:#fff;font-size:23px;line-height:1;cursor:pointer}
+.sync-status{border:1px solid rgba(255,255,255,.34);border-radius:8px;background:rgba(255,255,255,.12);color:#fff;padding:6px 9px;font:inherit;font-size:11px;white-space:nowrap;cursor:default}.sync-status.error,.sync-status.conflict{background:rgba(173,75,83,.34);border-color:rgba(255,225,227,.56);cursor:pointer}.sync-status.saving{opacity:.82}
 .logo{font-size:24px;line-height:1}
 .site-title{position:absolute;z-index:2;left:50%;transform:translateX(-50%);max-width:260px;font-size:18px;font-weight:650;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;outline:none;padding:3px 8px;border:1px dashed transparent;border-radius:6px;cursor:text}
 .site-title:hover,.site-title:focus{border-color:rgba(255,255,255,.65);background:rgba(255,255,255,.1)}

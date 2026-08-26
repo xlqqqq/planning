@@ -8,11 +8,12 @@ import os
 from datetime import timedelta
 from functools import wraps
 from pathlib import Path
+from time import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from flask import Flask, Response, jsonify, request, send_from_directory, session
+from flask import Flask, Response, g, jsonify, request, send_from_directory, session
 
 app = Flask(__name__, static_folder='static', static_url_path='/static')
 app.secret_key = os.environ.get('FLASK_SECRET_KEY', 'local-development-secret-change-before-deploy')
@@ -54,6 +55,9 @@ def is_supabase_auth_enabled():
 
 
 def current_user():
+    verified = getattr(g, 'plan_user', None)
+    if isinstance(verified, dict) and verified.get('id'):
+        return verified
     user = session.get('plan_user')
     return user if isinstance(user, dict) and user.get('id') else None
 
@@ -80,8 +84,8 @@ def require_user(view):
         # 本地未配置 Supabase 时继续支持 JSON 开发模式。
         if not is_supabase_auth_enabled():
             return view(*args, **kwargs)
-        if not current_user():
-            return json_response({'error': '需要登录'}, 401)
+        if not verified_session_user():
+            return json_response({'error': '需要重新登录'}, 401)
         return view(*args, **kwargs)
     return wrapped
 
@@ -192,21 +196,51 @@ def supabase_auth_request(path, payload):
     return request_json('POST', path, payload, headers)
 
 
+def supabase_auth_user_request(access_token):
+    headers = {
+        'apikey': SUPABASE_PUBLISHABLE_KEY,
+        'Authorization': f'Bearer {access_token}',
+    }
+    return request_json('GET', '/auth/v1/user', headers=headers)
+
+
 def read_supabase_state(user_id):
-    query = urlencode({'user_id': f'eq.{user_id}', 'select': 'data'})
+    query = urlencode({'user_id': f'eq.{user_id}', 'select': 'data,version'})
     rows = supabase_storage_request('GET', f'/rest/v1/{SUPABASE_TABLE}?{query}')
     if isinstance(rows, list) and rows and isinstance(rows[0].get('data'), dict):
-        return rows[0]['data']
-    return {}
+        return rows[0]['data'], int(rows[0].get('version') or 0)
+    return {}, 0
 
 
-def write_supabase_state(user_id, data):
-    supabase_storage_request(
-        'POST',
-        f'/rest/v1/{SUPABASE_TABLE}?on_conflict=user_id',
-        {'user_id': user_id, 'data': data},
-        {'Prefer': 'resolution=merge-duplicates,return=minimal'},
+def write_supabase_state(user_id, data, expected_version):
+    """乐观并发控制：只有版本未变化时才写入，避免两台设备互相覆盖。"""
+    expected_version = max(0, int(expected_version or 0))
+    next_version = expected_version + 1
+    query = urlencode({'user_id': f'eq.{user_id}', 'version': f'eq.{expected_version}'})
+    updated = supabase_storage_request(
+        'PATCH',
+        f'/rest/v1/{SUPABASE_TABLE}?{query}',
+        {'data': data, 'version': next_version},
+        {'Prefer': 'return=representation'},
     )
+    if isinstance(updated, list) and updated:
+        return next_version
+    if expected_version != 0:
+        return None
+    try:
+        created = supabase_storage_request(
+            'POST',
+            f'/rest/v1/{SUPABASE_TABLE}',
+            {'user_id': user_id, 'data': data, 'version': next_version},
+            {'Prefer': 'return=representation'},
+        )
+        if isinstance(created, list) and created:
+            return next_version
+    except RuntimeError as error:
+        # 两台设备第一次保存时，其中一台插入成功，另一台作为冲突处理。
+        if '409' not in str(error) and 'duplicate' not in str(error).lower():
+            raise
+    return None
 
 
 def establish_session(auth_data):
@@ -216,6 +250,45 @@ def establish_session(auth_data):
     session.clear()
     session.permanent = True
     session['plan_user'] = {'id': user['id'], 'email': user.get('email', '')}
+    session['plan_auth'] = {
+        'access_token': auth_data.get('access_token', ''),
+        'refresh_token': auth_data.get('refresh_token', ''),
+        'expires_at': int(time()) + int(auth_data.get('expires_in') or 0),
+    }
+
+
+def verified_session_user():
+    """刷新并向 Supabase 验证当前 Flask 会话，避免只信任本地 Cookie 中的用户 ID。"""
+    if not is_supabase_auth_enabled():
+        return current_user()
+    cached = getattr(g, 'plan_user', None)
+    if isinstance(cached, dict) and cached.get('id'):
+        return cached
+    auth_data = session.get('plan_auth')
+    session_user = session.get('plan_user')
+    if not isinstance(auth_data, dict) or not isinstance(session_user, dict):
+        return None
+    try:
+        if not auth_data.get('access_token') or int(auth_data.get('expires_at') or 0) <= int(time()) + 60:
+            refresh_token = auth_data.get('refresh_token')
+            if not refresh_token:
+                raise RuntimeError('登录凭证已过期')
+            refreshed = supabase_auth_request(
+                '/auth/v1/token?grant_type=refresh_token', {'refresh_token': refresh_token}
+            )
+            establish_session(refreshed)
+            auth_data = session.get('plan_auth') or {}
+            session_user = session.get('plan_user') or {}
+        user = supabase_auth_user_request(auth_data['access_token'])
+        if not isinstance(user, dict) or user.get('id') != session_user.get('id'):
+            raise RuntimeError('登录凭证无效')
+        verified = {'id': user['id'], 'email': user.get('email', '')}
+        session['plan_user'] = verified
+        g.plan_user = verified
+        return verified
+    except (RuntimeError, ValueError, KeyError):
+        session.clear()
+        return None
 
 
 @app.route('/')
@@ -228,7 +301,7 @@ def auth_status():
     error = configuration_error()
     if error:
         return json_response({'authenticated': False, 'configurationError': error}, 503)
-    user = current_user()
+    user = verified_session_user() if is_supabase_auth_enabled() else current_user()
     return json_response({
         'authenticated': bool(user) if is_supabase_auth_enabled() else True,
         'authEnabled': is_supabase_auth_enabled(),
@@ -337,8 +410,9 @@ def get_state():
     try:
         user = current_user()
         if is_supabase_storage_enabled() and user:
-            return json_response(read_supabase_state(user['id']))
-        return json_response(read_local_state())
+            data, version = read_supabase_state(user['id'])
+            return json_response({'data': data, 'version': version})
+        return json_response({'data': read_local_state(), 'version': 0})
     except RuntimeError as error:
         app.logger.exception('读取状态失败')
         return json_response({'error': str(error)}, 502)
@@ -347,18 +421,29 @@ def get_state():
 @app.route('/api/state', methods=['PUT', 'POST'])
 @require_user
 def put_state():
-    data = request.get_json(silent=True)
+    payload = request.get_json(silent=True)
+    is_versioned_payload = isinstance(payload, dict) and isinstance(payload.get('state'), dict)
+    data = payload.get('state') if is_versioned_payload else payload
+    expected_version = payload.get('version') if is_versioned_payload else None
     if not isinstance(data, dict):
         return json_response({'error': '数据格式错误'}, 400)
     try:
         user = current_user()
         if is_supabase_storage_enabled() and user:
-            write_supabase_state(user['id'], data)
+            if expected_version is None:
+                _, expected_version = read_supabase_state(user['id'])
+            version = write_supabase_state(user['id'], data, expected_version)
+            if version is None:
+                return json_response({
+                    'error': '检测到另一台设备的更新，请重新加载后再保存',
+                    'code': 'state_conflict',
+                }, 409)
             storage = 'supabase'
         else:
             write_local_state(data)
             storage = 'local-json'
-        return json_response({'ok': True, 'storage': storage})
+            version = 0
+        return json_response({'ok': True, 'storage': storage, 'version': version})
     except RuntimeError as error:
         app.logger.exception('保存状态失败')
         return json_response({'error': str(error)}, 502)

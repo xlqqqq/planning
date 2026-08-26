@@ -148,31 +148,41 @@ let draggedAnnualGoalIndex = null;
 let travelModalMode = 'manager';
 let remoteReady = false;
 let remoteSaveTimer = null;
+let remoteSaveInFlight = null;
+let remoteSaveQueued = false;
+let remoteVersion = 0;
+let remoteSyncConflict = false;
+let syncStatusTimer = null;
 let authInfo = { authenticated: false, authEnabled: false, user: null };
 let linkedTodoIdSeed = 0;
 
 /* ================= 持久化数据读写 ================= */
-const state = {
-  titles: store.get('plan.titles', { ...DEFAULT_TITLES }),
-  icons:  store.get('plan.icons', {}),
-  bg:     store.get('plan.bg', { type: 'preset', css: DEFAULT_BG }),
-  bgImage: store.get('plan.bgImage', null),
-  bgOpacity: store.get('plan.bgOpacity', 1),
-  moduleOpacity: store.get('plan.moduleOpacity', .68),
-  railPhoto: store.get('plan.railPhoto', null),
-  annual: store.get('plan.annual', DEFAULT_ANNUAL),
-  calendar: store.get('plan.calendar', { year: 2026, month: 8, selected: PLAN_TODAY }),
-  lists:  store.get('plan.lists', DEFAULT_CHECKLISTS),
-  trips:  store.get('plan.trips', DEFAULT_TRIPS),
-  travelPlans: store.get('plan.travelPlans', DEFAULT_TRAVEL_PLANS),
-  activeTravelId: store.get('plan.activeTravelId', 'dali-trip'),
-  jobs:   store.get('plan.jobs', DEFAULT_JOBS),
-  experiments: store.get('plan.experiments', DEFAULT_EXPERIMENTS),
-  experimentProjects: store.get('plan.experimentProjects', []),
-};
-
 function cloneDefault(value) {
   return JSON.parse(JSON.stringify(value));
+}
+
+const LOCAL_STATE_KEYS = ['titles', 'icons', 'bg', 'bgImage', 'bgOpacity', 'moduleOpacity', 'railPhoto', 'annual', 'calendar', 'lists', 'trips', 'travelPlans', 'activeTravelId', 'jobs', 'experiments', 'experimentProjects'].map(key => `plan.${key}`);
+
+function createSignedOutState() {
+  return {
+    titles: { ...DEFAULT_TITLES }, icons: {}, bg: { type: 'preset', css: DEFAULT_BG }, bgImage: null,
+    bgOpacity: 1, moduleOpacity: .68, railPhoto: null,
+    annual: { target: '', goals: [], months: {} },
+    calendar: { year: APP_NOW.getFullYear(), month: APP_NOW.getMonth() + 1, selected: PLAN_TODAY },
+    lists: { todo: [], habit: [] }, trips: [], travelPlans: [], activeTravelId: null,
+    jobs: [], experiments: [], experimentProjects: [],
+  };
+}
+
+const state = createSignedOutState();
+
+function clearLocalStateCache() {
+  try { LOCAL_STATE_KEYS.forEach(key => localStorage.removeItem(key)); }
+  catch (error) { console.warn('清理本机缓存失败：', error); }
+}
+
+function resetStateForSignedOutUser() {
+  Object.assign(state, createSignedOutState());
 }
 
 function resetStateForNewUser() {
@@ -262,7 +272,10 @@ function save() {
   store.set('plan.jobs', state.jobs);
   store.set('plan.experiments', state.experiments);
   store.set('plan.experimentProjects', state.experimentProjects);
-  if (remoteReady) queueRemoteSave();
+  if (remoteReady && !remoteSyncConflict) {
+    setSyncStatus('saving', '正在保存…');
+    queueRemoteSave();
+  }
 }
 
 function stateSnapshot() {
@@ -276,6 +289,7 @@ function stateSnapshot() {
 }
 
 function queueRemoteSave() {
+  if (remoteSyncConflict) return;
   clearTimeout(remoteSaveTimer);
   remoteSaveTimer = setTimeout(() => {
     remoteSaveTimer = null;
@@ -283,24 +297,60 @@ function queueRemoteSave() {
   }, 180);
 }
 
-async function saveRemoteState(keepalive = false) {
-  try {
-    const response = await fetch('/api/state', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(stateSnapshot()),
-      cache: 'no-store',
-      keepalive,
-    });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => null);
-      throw new Error(payload?.error || `服务端保存失败（${response.status}）`);
-    }
-    return true;
-  } catch (error) {
-    console.warn('服务端保存失败，已保留浏览器本地备份。', error);
-    return false;
+function setSyncStatus(type, text, action = '') {
+  const element = $('#syncStatus');
+  if (!element) return;
+  clearTimeout(syncStatusTimer);
+  element.hidden = false;
+  element.className = `sync-status ${type}`;
+  element.textContent = text;
+  element.dataset.action = action;
+  if (type === 'saved') {
+    syncStatusTimer = setTimeout(() => { element.hidden = true; }, 1800);
   }
+}
+
+async function saveRemoteState(keepalive = false) {
+  if (!remoteReady || remoteSyncConflict) return { ok: false, conflict: remoteSyncConflict };
+  if (remoteSaveInFlight) {
+    remoteSaveQueued = true;
+    return remoteSaveInFlight;
+  }
+  const snapshot = stateSnapshot();
+  const version = remoteVersion;
+  setSyncStatus('saving', '正在保存…');
+  remoteSaveInFlight = (async () => {
+    try {
+      const response = await fetch('/api/state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: snapshot, version }),
+        cache: 'no-store',
+        keepalive,
+      });
+      const payload = await response.json().catch(() => null);
+      if (response.status === 409 && payload?.code === 'state_conflict') {
+        remoteSyncConflict = true;
+        setSyncStatus('conflict', '其他设备已修改 · 点击重新加载', 'reload');
+        return { ok: false, conflict: true };
+      }
+      if (!response.ok) throw new Error(payload?.error || `服务端保存失败（${response.status}）`);
+      if (Number.isInteger(payload?.version)) remoteVersion = payload.version;
+      setSyncStatus('saved', '已保存');
+      return { ok: true };
+    } catch (error) {
+      console.warn('服务端保存失败，已保留浏览器本地备份。', error);
+      setSyncStatus('error', '保存失败 · 点击重试', 'retry');
+      return { ok: false, error };
+    } finally {
+      remoteSaveInFlight = null;
+      if (remoteSaveQueued && !remoteSyncConflict) {
+        remoteSaveQueued = false;
+        queueRemoteSave();
+      }
+    }
+  })();
+  return remoteSaveInFlight;
 }
 
 function flushRemoteSave() {
@@ -317,9 +367,9 @@ async function saveImmediately(failureMessage) {
   if (!remoteReady) return true;
   clearTimeout(remoteSaveTimer);
   remoteSaveTimer = null;
-  const saved = await saveRemoteState();
-  if (!saved && failureMessage) alert(failureMessage);
-  return saved;
+  const result = await saveRemoteState();
+  if (!result.ok && failureMessage && !result.conflict) alert(failureMessage);
+  return result.ok;
 }
 
 function restoreRemoteState(data) {
@@ -344,33 +394,34 @@ async function loadRemoteState() {
   const canLoad = await ensureAuthenticated();
   if (!canLoad) return;
   remoteReady = false;
-  let stateLoaded = false;
+  remoteSyncConflict = false;
+  remoteVersion = 0;
   let initialStateCreated = false;
   try {
     const response = await fetch('/api/state', { cache: 'no-store' });
-    const data = response.ok ? await response.json() : null;
-    if (!response.ok) throw new Error(data?.error || '读取存档失败');
+    const payload = response.ok ? await response.json() : null;
+    if (!response.ok) throw new Error(payload?.error || '读取存档失败');
+    const data = payload && typeof payload.data === 'object' ? payload.data : payload;
+    remoteVersion = Number.isInteger(payload?.version) ? payload.version : 0;
     if (data && Object.keys(data).length) {
       restoreRemoteState(data);
       renderCurrentState();
       await loadRailPhoto();
-      stateLoaded = true;
     } else if (authInfo.authEnabled) {
       // 新用户绝不继承同一台设备上另一位用户的 localStorage 备份。
       resetStateForNewUser();
       renderCurrentState();
       await loadRailPhoto();
-      stateLoaded = true;
       initialStateCreated = true;
     }
   } catch (error) {
-    console.warn('未连接到服务端存档，使用浏览器本地备份。', error);
+    console.warn('未连接到服务端存档。', error);
+    setSyncStatus('error', '无法读取云端数据 · 点击重试', 'reload');
   } finally {
     remoteReady = true;
     // 示例数据只在账号第一次没有云端存档时创建，并立即写入云端；
     // 之后重新登录会始终读取自己的已保存数据。
     if (initialStateCreated) await saveRemoteState();
-    if (stateLoaded) save();
   }
 }
 
@@ -1193,6 +1244,9 @@ function bindEvents() {
       authInfo = { authenticated: true, authEnabled: true, user: data.user || null };
       updateAccountButton(authInfo);
       $('#authPassword').value = '';
+      clearLocalStateCache();
+      resetStateForSignedOutUser();
+      renderCurrentState();
       hideAuthOverlay();
       await loadRemoteState();
     } catch (error) {
@@ -1223,6 +1277,9 @@ function bindEvents() {
       authInfo = { authenticated: true, authEnabled: true, user: data.user || null };
       updateAccountButton(authInfo);
       $('#authPassword').value = '';
+      clearLocalStateCache();
+      resetStateForSignedOutUser();
+      renderCurrentState();
       hideAuthOverlay();
       await loadRemoteState();
     } catch (error) {
@@ -1243,9 +1300,26 @@ function bindEvents() {
       await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' });
     } finally {
       remoteReady = false;
+      remoteSyncConflict = false;
+      clearTimeout(remoteSaveTimer);
+      remoteSaveTimer = null;
+      clearLocalStateCache();
+      resetStateForSignedOutUser();
+      renderCurrentState();
       authInfo = { authenticated: false, authEnabled: true, user: null };
       updateAccountButton(authInfo);
       showAuthOverlay('已退出登录。');
+    }
+  });
+
+  $('#syncStatus').addEventListener('click', async () => {
+    const action = $('#syncStatus').dataset.action;
+    if (action === 'retry') {
+      remoteSyncConflict = false;
+      await saveRemoteState();
+    } else if (action === 'reload') {
+      if (!window.confirm('重新加载会放弃当前未同步的修改，确定继续吗？')) return;
+      await loadRemoteState();
     }
   });
 

@@ -4,8 +4,13 @@
 create table if not exists public.plan_user_states (
   user_id uuid primary key references auth.users(id) on delete cascade,
   data jsonb not null default '{}'::jsonb,
+  version bigint not null default 0,
   updated_at timestamptz not null default now()
 );
+
+-- 兼容已经创建过表的线上项目：用于多设备保存时的版本冲突保护。
+alter table public.plan_user_states
+add column if not exists version bigint not null default 0;
 
 alter table public.plan_user_states enable row level security;
 
