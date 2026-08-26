@@ -226,8 +226,8 @@ if (!Array.isArray(state.experimentProjects)) {
   // 示例只在 resetStateForNewUser() 的首次初始化中创建；旧数据缺少项目列表时不再自动补回示例。
   state.experimentProjects = [];
 }
-if (!Array.isArray(state.travelPlans) || !state.travelPlans.length) state.travelPlans = DEFAULT_TRAVEL_PLANS.map(plan => ({ ...plan, checklist: plan.checklist.map(item => ({ ...item })), itinerary: plan.itinerary.map(item => ({ ...item })) }));
-if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0].id;
+if (!Array.isArray(state.travelPlans)) state.travelPlans = [];
+if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0]?.id || null;
 state.travelPlans.forEach(syncTravelTodos);
 state.experimentProjects.forEach(project => {
   if (!project.id) project.id = `project-${Math.random().toString(36).slice(2, 8)}`;
@@ -312,8 +312,8 @@ function restoreRemoteState(data) {
   if (!state.calendar || typeof state.calendar !== 'object') state.calendar = { year: todayYear, month: todayMonth, selected: PLAN_TODAY };
   if (!state.lists || typeof state.lists !== 'object') state.lists = { ...DEFAULT_CHECKLISTS };
   if (!state.annual || typeof state.annual !== 'object') state.annual = { ...DEFAULT_ANNUAL };
-  if (!Array.isArray(state.travelPlans) || !state.travelPlans.length) state.travelPlans = DEFAULT_TRAVEL_PLANS.map(plan => ({ ...plan, checklist: plan.checklist.map(item => ({ ...item })), itinerary: plan.itinerary.map(item => ({ ...item })) }));
-  if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0].id;
+  if (!Array.isArray(state.travelPlans)) state.travelPlans = [];
+  if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0]?.id || null;
   if (!Array.isArray(state.experimentProjects)) state.experimentProjects = [];
   ensureLinkedTodoOwners();
   state.travelPlans.forEach(syncTravelTodos);
@@ -726,7 +726,11 @@ function fitTravelPreview(container) {
 function renderTravelCard() {
   const plan = activeTravelPlan();
   const card = $('#travelCard');
-  if (!card || !plan) return;
+  if (!card) return;
+  if (!plan) {
+    card.innerHTML = `<div class="widget-head"><span class="widget-icon">✈</span><h3 class="travel-title">${esc(state.titles.travel || '旅行计划')}</h3><button class="section-add" data-open-travel>＋ 新建旅行</button></div><div class="travel-empty">还没有旅行计划，点击右上角“新建旅行”开始。</div>`;
+    return;
+  }
   sortTravelChecklist(plan);
   normalizeTravelItinerary(plan);
   const directory = state.travelPlans.map(item => `<button class="travel-directory-item ${item.id === plan.id ? 'active' : ''}" data-travel-directory="${esc(item.id)}">${esc(item.destination || '未命名旅行')}</button>`).join('');
@@ -1352,11 +1356,10 @@ function bindEvents() {
     }
     const travelDelete = e.target.closest('[data-travel-delete]');
     if (travelDelete) {
-      if (state.travelPlans.length === 1) return;
       const plan = state.travelPlans.find(item => item.id === travelDelete.dataset.travelDelete);
       removeTravelTodos(plan);
       state.travelPlans = state.travelPlans.filter(plan => plan.id !== travelDelete.dataset.travelDelete);
-      if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0].id;
+      if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0]?.id || null;
       save(); renderTravelBody(); renderTravelCard(); refreshCalendarAndTodos();
       return;
     }
