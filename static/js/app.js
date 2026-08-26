@@ -168,7 +168,7 @@ const state = {
   activeTravelId: store.get('plan.activeTravelId', 'dali-trip'),
   jobs:   store.get('plan.jobs', DEFAULT_JOBS),
   experiments: store.get('plan.experiments', DEFAULT_EXPERIMENTS),
-  experimentProjects: store.get('plan.experimentProjects', null),
+  experimentProjects: store.get('plan.experimentProjects', []),
 };
 
 function cloneDefault(value) {
@@ -223,7 +223,8 @@ state.jobs.forEach(job => { if (!job.position && job.role) job.position = job.ro
 state.jobs.forEach(job => { if (job.status === '面试中') job.status = '一面'; });
 if (!Array.isArray(state.experiments)) state.experiments = DEFAULT_EXPERIMENTS.map(experiment => ({ ...experiment }));
 if (!Array.isArray(state.experimentProjects)) {
-  state.experimentProjects = [{ id: 'default-project', name: '默认项目', experiments: state.experiments.map(experiment => ({ ...experiment })) }];
+  // 示例只在 resetStateForNewUser() 的首次初始化中创建；旧数据缺少项目列表时不再自动补回示例。
+  state.experimentProjects = [];
 }
 if (!Array.isArray(state.travelPlans) || !state.travelPlans.length) state.travelPlans = DEFAULT_TRAVEL_PLANS.map(plan => ({ ...plan, checklist: plan.checklist.map(item => ({ ...item })), itinerary: plan.itinerary.map(item => ({ ...item })) }));
 if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0].id;
@@ -313,7 +314,7 @@ function restoreRemoteState(data) {
   if (!state.annual || typeof state.annual !== 'object') state.annual = { ...DEFAULT_ANNUAL };
   if (!Array.isArray(state.travelPlans) || !state.travelPlans.length) state.travelPlans = DEFAULT_TRAVEL_PLANS.map(plan => ({ ...plan, checklist: plan.checklist.map(item => ({ ...item })), itinerary: plan.itinerary.map(item => ({ ...item })) }));
   if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0].id;
-  if (!Array.isArray(state.experimentProjects)) state.experimentProjects = [{ id: 'default-project', name: '默认项目', experiments: Array.isArray(state.experiments) ? state.experiments : [] }];
+  if (!Array.isArray(state.experimentProjects)) state.experimentProjects = [];
   ensureLinkedTodoOwners();
   state.travelPlans.forEach(syncTravelTodos);
   state.experimentProjects.forEach(project => (project.experiments || []).forEach(experiment => syncExperimentTodos(project, experiment)));
