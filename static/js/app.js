@@ -262,7 +262,6 @@ function save() {
   store.set('plan.bgImage', state.bgImage);
   store.set('plan.bgOpacity', state.bgOpacity);
   store.set('plan.moduleOpacity', state.moduleOpacity);
-  store.set('plan.railPhoto', state.railPhoto);
   store.set('plan.annual', state.annual);
   store.set('plan.calendar', state.calendar);
   store.set('plan.lists', state.lists);
@@ -506,20 +505,27 @@ function renderRailPhoto() {
   if (hasPhoto) image.src = state.railPhoto;
 }
 
+function clearLegacyRailPhotoCache() {
+  // 旧版曾把示例图/base64 暂存在浏览器；照片现在只以云端对象为准。
+  try { localStorage.removeItem('plan.railPhoto'); }
+  catch (error) { console.warn('清理旧照片缓存失败：', error); }
+}
+
 async function loadRailPhoto() {
-  if (!authInfo.authEnabled) {
-    renderRailPhoto();
-    return;
-  }
+  // 先清空任何旧版浏览器缓存，避免刷新时把示例图误当作用户照片。
+  state.railPhoto = null;
+  clearLegacyRailPhotoCache();
+  renderRailPhoto();
   try {
     const response = await fetch('/api/photo', { method: 'HEAD', cache: 'no-store' });
     if (response.ok) state.railPhoto = `/api/photo?v=${Date.now()}`;
     else if (response.status === 404) state.railPhoto = null;
     else throw new Error(`照片读取失败（${response.status}）`);
-    store.set('plan.railPhoto', state.railPhoto);
     renderRailPhoto();
   } catch (error) {
     console.warn('读取云端照片失败：', error);
+    state.railPhoto = null;
+    renderRailPhoto();
   }
 }
 
@@ -529,12 +535,18 @@ function compactPhoto(file) {
     const objectUrl = URL.createObjectURL(file);
     image.onload = () => {
       URL.revokeObjectURL(objectUrl);
+      // 统一以卡片中央为基准裁剪成正方形，显示区域不再被超长图片撑变形。
+      const cropSize = Math.min(image.naturalWidth, image.naturalHeight);
+      const sourceX = Math.max(0, Math.round((image.naturalWidth - cropSize) / 2));
+      const sourceY = Math.max(0, Math.round((image.naturalHeight - cropSize) / 2));
       const maxSide = 960;
-      const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
+      const scale = Math.min(1, maxSide / cropSize);
       const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      canvas.width = Math.max(1, Math.round(cropSize * scale));
+      canvas.height = canvas.width;
+      canvas.getContext('2d').drawImage(
+        image, sourceX, sourceY, cropSize, cropSize, 0, 0, canvas.width, canvas.height,
+      );
 
       let quality = .82;
       let dataUrl = canvas.toDataURL('image/jpeg', quality);
@@ -1985,7 +1997,7 @@ function bindEvents() {
       const payload = await response.json().catch(() => null);
       if (!response.ok) throw new Error(payload?.error || '照片上传失败');
       state.railPhoto = `/api/photo?v=${Date.now()}`;
-      store.set('plan.railPhoto', state.railPhoto);
+      clearLegacyRailPhotoCache();
       renderRailPhoto();
     } catch (error) {
       console.warn('照片处理失败：', error);
