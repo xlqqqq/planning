@@ -149,6 +149,7 @@ let travelModalMode = 'manager';
 let remoteReady = false;
 let remoteSaveTimer = null;
 let authInfo = { authenticated: false, authEnabled: false, user: null };
+let linkedTodoIdSeed = 0;
 
 /* ================= 持久化数据读写 ================= */
 const state = {
@@ -232,6 +233,7 @@ state.experimentProjects.forEach(project => {
   if (!project.name) project.name = '未命名项目';
   if (!Array.isArray(project.experiments)) project.experiments = [];
 });
+ensureLinkedTodoOwners();
 const [todayYear, todayMonth] = PLAN_TODAY.split('-').map(Number);
 state.calendar = { ...state.calendar, year: todayYear, month: todayMonth, selected: PLAN_TODAY };
 state.experimentProjects.forEach(project => project.experiments.forEach(experiment => {
@@ -312,6 +314,7 @@ function restoreRemoteState(data) {
   if (!Array.isArray(state.travelPlans) || !state.travelPlans.length) state.travelPlans = DEFAULT_TRAVEL_PLANS.map(plan => ({ ...plan, checklist: plan.checklist.map(item => ({ ...item })), itinerary: plan.itinerary.map(item => ({ ...item })) }));
   if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0].id;
   if (!Array.isArray(state.experimentProjects)) state.experimentProjects = [{ id: 'default-project', name: '默认项目', experiments: Array.isArray(state.experiments) ? state.experiments : [] }];
+  ensureLinkedTodoOwners();
   state.travelPlans.forEach(syncTravelTodos);
   state.experimentProjects.forEach(project => (project.experiments || []).forEach(experiment => syncExperimentTodos(project, experiment)));
 }
@@ -629,6 +632,23 @@ function activeTravelPlan() {
   return state.travelPlans.find(plan => plan.id === state.activeTravelId) || state.travelPlans[0];
 }
 
+function linkedTodoOwnerId(prefix) {
+  linkedTodoIdSeed += 1;
+  return `${prefix}-${Date.now()}-${linkedTodoIdSeed}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function ensureLinkedTodoOwners() {
+  (state.jobs || []).forEach(job => {
+    if (!job.id) job.id = linkedTodoOwnerId('job');
+  });
+  (state.experimentProjects || []).forEach(project => {
+    if (!project.id) project.id = linkedTodoOwnerId('project');
+    (project.experiments || []).forEach(experiment => {
+      if (!experiment.id) experiment.id = linkedTodoOwnerId('experiment');
+    });
+  });
+}
+
 function travelPlanDates(plan) {
   if (!plan?.startDate || !plan?.endDate) return [];
   const start = new Date(`${plan.startDate}T00:00:00`);
@@ -643,7 +663,11 @@ function travelPlanDates(plan) {
 
 function removeTravelTodos(plan) {
   const ids = plan?.todoIds || [];
-  if (ids.length) state.lists.todo = (state.lists.todo || []).filter(todo => !ids.includes(todo.id));
+  const prefix = plan?.id ? `travel-${plan.id}-` : '';
+  const source = plan?.id ? `travel:${plan.id}` : '';
+  state.lists.todo = (state.lists.todo || []).filter(todo =>
+    !ids.includes(todo.id) && todo.source !== source && !(prefix && String(todo.id || '').startsWith(prefix))
+  );
   if (plan) delete plan.todoIds;
 }
 
@@ -653,18 +677,21 @@ function syncTravelTodos(plan) {
   const oldIds = plan.todoIds || [];
   const nextIds = [];
   dates.forEach((date, index) => {
-    const existing = todos.find(todo => todo.id === oldIds[index]);
+    const source = `travel:${plan.id}`;
+    const existing = todos.find(todo => todo.id === oldIds[index] || (todo.source === source && todo.date === date) || todo.id === `travel-${plan.id}-${date}`);
     if (existing) {
-      Object.assign(existing, { text: `${plan.destination || '未命名目的地'}旅行`, date, time: '09:00', level: '中' });
+      Object.assign(existing, { text: `${plan.destination || '未命名目的地'}旅行`, date, time: '09:00', level: '中', source });
       nextIds.push(existing.id);
     } else {
       const id = `travel-${plan.id}-${date}`;
-      todos.push({ id, text: `${plan.destination || '未命名目的地'}旅行`, date, time: '09:00', level: '中', done: false });
+      todos.push({ id, text: `${plan.destination || '未命名目的地'}旅行`, date, time: '09:00', level: '中', done: false, source });
       nextIds.push(id);
     }
   });
   const staleIds = oldIds.filter(id => !nextIds.includes(id));
-  if (staleIds.length) state.lists.todo = state.lists.todo.filter(todo => !staleIds.includes(todo.id));
+  state.lists.todo = state.lists.todo.filter(todo =>
+    !staleIds.includes(todo.id) && !(todo.source === `travel:${plan.id}` && !nextIds.includes(todo.id))
+  );
   plan.todoIds = nextIds;
 }
 
@@ -835,10 +862,13 @@ function formatJobDateTime(value) {
 function syncJobScheduleTodo(job) {
   const scheduleAt = INTERVIEW_STATUSES.includes(job.status) ? job.interviewAt : job.status === WRITTEN_TEST_STATUS ? job.writtenAt : '';
   const todoId = job.todoId || job.interviewTodoId;
+  if (!job.id) job.id = linkedTodoOwnerId('job');
+  const source = `job:${job.id}`;
   const todos = state.lists.todo || (state.lists.todo = []);
-  const todoIndex = todos.findIndex(todo => todo.id === todoId);
+  const todoIndex = todos.findIndex(todo => todo.id === todoId || todo.source === source);
   if (!scheduleAt) {
     if (todoIndex >= 0) todos.splice(todoIndex, 1);
+    state.lists.todo = todos.filter(todo => todo.source !== source);
     delete job.todoId;
     return;
   }
@@ -846,12 +876,12 @@ function syncJobScheduleTodo(job) {
   if (!date || !time) return;
   const text = `${job.company}-${job.position}-${job.status}`;
   if (todoIndex >= 0) {
-    Object.assign(todos[todoIndex], { text, time, date, level: '高' });
+    Object.assign(todos[todoIndex], { text, time, date, level: '高', source });
     job.todoId = todos[todoIndex].id;
     return;
   }
   const id = `job-schedule-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  todos.push({ id, text, time, level: '高', date, done: false });
+  todos.push({ id, text, time, level: '高', date, done: false, source });
   job.todoId = id;
 }
 
@@ -907,11 +937,13 @@ function formatExperimentTime(startDate, endDate) {
 
 function removeExperimentTodos(experiment) {
   const ids = experiment.todoIds || [];
-  if (ids.length) state.lists.todo = (state.lists.todo || []).filter(todo => !ids.includes(todo.id));
+  const source = experiment.id ? `experiment:${experiment.id}` : '';
+  state.lists.todo = (state.lists.todo || []).filter(todo => !ids.includes(todo.id) && todo.source !== source);
   delete experiment.todoIds;
 }
 
 function syncExperimentTodos(project, experiment) {
+  if (!experiment.id) experiment.id = linkedTodoOwnerId('experiment');
   const boundaryDates = experimentDates(experiment);
   const dates = boundaryDates.length > 1 ? (() => {
     const start = new Date(`${boundaryDates[0]}T00:00:00`);
@@ -928,18 +960,26 @@ function syncExperimentTodos(project, experiment) {
   const nextIds = [];
   dates.forEach((date, index) => {
     const text = `${project.name}-${experiment.name}`;
-    const existing = todos.find(todo => todo.id === previousIds[index]);
+    const source = `experiment:${experiment.id}`;
+    const existing = todos.find(todo =>
+      todo.id === previousIds[index]
+      || (todo.source === source && todo.date === date)
+      // 兼容旧版本已生成、但尚未记录 todoIds 的实验待办。
+      || (!todo.source && String(todo.id || '').startsWith('experiment-') && todo.text === text && todo.date === date && todo.time === '09:00')
+    );
     if (existing) {
-      Object.assign(existing, { text, date, time: '09:00', level: '中' });
+      Object.assign(existing, { text, date, time: '09:00', level: '中', source });
       nextIds.push(existing.id);
     } else {
       const id = `experiment-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`;
-      todos.push({ id, text, date, time: '09:00', level: '中', done: false });
+      todos.push({ id, text, date, time: '09:00', level: '中', done: false, source });
       nextIds.push(id);
     }
   });
   const unusedIds = previousIds.filter(id => !nextIds.includes(id));
-  if (unusedIds.length) state.lists.todo = state.lists.todo.filter(todo => !unusedIds.includes(todo.id));
+  state.lists.todo = state.lists.todo.filter(todo =>
+    !unusedIds.includes(todo.id) && !(todo.source === `experiment:${experiment.id}` && !nextIds.includes(todo.id))
+  );
   experiment.todoIds = nextIds;
 }
 
@@ -1348,7 +1388,7 @@ function bindEvents() {
       const progress = Math.min(100, Math.max(0, Number(form.querySelector('[data-experiment-progress]').value) || 0));
       const note = form.querySelector('[data-experiment-note]').value.trim();
       if (!project || !name || !startDate || !endDate || !plan) return;
-      const experiment = { name, time: formatExperimentTime(startDate, endDate), startDate, endDate, plan, progress, note: note || '未开始' };
+      const experiment = { id: linkedTodoOwnerId('experiment'), name, time: formatExperimentTime(startDate, endDate), startDate, endDate, plan, progress, note: note || '未开始' };
       project.experiments.push(experiment);
       syncExperimentTodos(project, experiment);
       save(); renderExperimentsBody(); renderCardPreview('experiments');
@@ -1378,7 +1418,7 @@ function bindEvents() {
       const writtenAt = (isInterview || isWrittenTest) ? $('#modalBody [data-job-written-at]').value : '';
       if (isInterview && !interviewAt) return;
       if (isWrittenTest && !writtenAt) return;
-      const job = { company, position, date, status, interviewAt, writtenAt };
+      const job = { id: linkedTodoOwnerId('job'), company, position, date, status, interviewAt, writtenAt };
       if (isInterview) syncJobScheduleTodo(job);
       state.jobs.push(job);
       save(); renderJobsBody(); renderCardPreview('jobs'); refreshCalendarAndTodos();
@@ -1388,7 +1428,7 @@ function bindEvents() {
     if (jobDelete) {
       const [job] = state.jobs.splice(Number(jobDelete.dataset.jobDelete), 1);
       const todoId = job?.todoId || job?.interviewTodoId;
-      if (todoId) state.lists.todo = (state.lists.todo || []).filter(todo => todo.id !== todoId);
+      state.lists.todo = (state.lists.todo || []).filter(todo => todo.id !== todoId && todo.source !== `job:${job?.id}`);
       save(); renderJobsBody(); renderCardPreview('jobs'); refreshCalendarAndTodos();
       return;
     }
