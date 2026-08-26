@@ -312,6 +312,16 @@ function flushRemoteSave() {
   saveRemoteState(true);
 }
 
+async function saveImmediately(failureMessage) {
+  save();
+  if (!remoteReady) return true;
+  clearTimeout(remoteSaveTimer);
+  remoteSaveTimer = null;
+  const saved = await saveRemoteState();
+  if (!saved && failureMessage) alert(failureMessage);
+  return saved;
+}
+
 function restoreRemoteState(data) {
   const fields = Object.keys(stateSnapshot());
   fields.forEach(key => {
@@ -674,7 +684,7 @@ function renderTrips() {
 function tripStatusText(s) { return { plan: '计划中', ing: '进行中', done: '已完成' }[s] || '计划中'; }
 
 function activeTravelPlan() {
-  return state.travelPlans.find(plan => plan.id === state.activeTravelId) || state.travelPlans[0];
+  return state.travelPlans.find(plan => plan.id === state.activeTravelId) || null;
 }
 
 function linkedTodoOwnerId(prefix) {
@@ -1069,7 +1079,7 @@ function openTravel() {
 }
 
 function renderTravelBody() {
-  $('#modalBody').innerHTML = `<h4>新建旅行</h4><div class="travel-create-form"><input placeholder="目的地" data-new-travel-destination><input type="date" data-new-travel-start><input type="date" data-new-travel-end><input placeholder="同行人" data-new-travel-companions><input placeholder="预算" data-new-travel-budget><button data-travel-create>新建旅行</button></div><h4>我的旅行</h4><div class="travel-plan-list">${state.travelPlans.map(plan => `<div class="travel-plan-row"><span>${esc(plan.destination)}　${esc(plan.startDate)} ～ ${esc(plan.endDate)}</span><button data-travel-select="${esc(plan.id)}">${plan.id === state.activeTravelId ? '当前' : '切换'}</button><button class="job-delete" data-travel-delete="${esc(plan.id)}">×</button></div>`).join('')}</div>`;
+  $('#modalBody').innerHTML = `<h4>新建旅行</h4><div class="travel-create-form"><input placeholder="目的地" data-new-travel-destination><input type="date" data-new-travel-start><input type="date" data-new-travel-end><input placeholder="同行人" data-new-travel-companions><input placeholder="预算" data-new-travel-budget><button type="button" data-travel-create>新建旅行</button></div><h4>我的旅行</h4><div class="travel-plan-list">${state.travelPlans.map(plan => `<div class="travel-plan-row"><span>${esc(plan.destination)}　${esc(plan.startDate)} ～ ${esc(plan.endDate)}</span><button type="button" data-travel-select="${esc(plan.id)}">${plan.id === state.activeTravelId ? '当前' : '切换'}</button><button type="button" class="job-delete" data-travel-delete="${esc(plan.id)}" title="删除此旅行" aria-label="删除 ${esc(plan.destination || '旅行')}">×</button></div>`).join('') || '<p class="travel-manager-empty">暂无旅行</p>'}</div>`;
 }
 
 function renderTravelChecklistBody() {
@@ -1316,7 +1326,7 @@ function bindEvents() {
   $('#modalIconBtn').addEventListener('click', () => activeModule && openIconPicker(activeModule));
 
   /* 弹窗内容事件 */
-  $('#modalBody').addEventListener('click', e => {
+  $('#modalBody').addEventListener('click', async e => {
     const exportPdf = e.target.closest('[data-travel-export-pdf]');
     if (exportPdf) {
       const selectedIds = $$('#modalBody input[name="travel-export"]:checked').map(input => input.value);
@@ -1396,10 +1406,12 @@ function bindEvents() {
     const travelDelete = e.target.closest('[data-travel-delete]');
     if (travelDelete) {
       const plan = state.travelPlans.find(item => item.id === travelDelete.dataset.travelDelete);
+      if (!plan) return;
       removeTravelTodos(plan);
       state.travelPlans = state.travelPlans.filter(plan => plan.id !== travelDelete.dataset.travelDelete);
       if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0]?.id || null;
-      save(); renderTravelBody(); renderTravelCard(); refreshCalendarAndTodos();
+      renderTravelBody(); renderTravelCard(); refreshCalendarAndTodos();
+      await saveImmediately('旅行已在当前页面删除，但没有同步到云端。请检查网络后重试。');
       return;
     }
     const projectAdd = e.target.closest('[data-project-add]');
@@ -1803,6 +1815,11 @@ function bindEvents() {
     if (['destination', 'startDate', 'endDate'].includes(field.dataset.travelField)) syncTravelTodos(plan);
     save();
     if (['destination', 'startDate', 'endDate'].includes(field.dataset.travelField)) refreshCalendarAndTodos();
+  });
+  $('#travelCard').addEventListener('change', async e => {
+    const field = e.target.closest('[data-travel-field]');
+    if (!field) return;
+    await saveImmediately('旅行修改暂未同步到云端，请检查网络后重试。');
   });
   $('#travelCard').addEventListener('blur', e => {
     const title = e.target.closest('[data-widget-title]');
