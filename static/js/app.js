@@ -268,7 +268,7 @@ function save() {
 function stateSnapshot() {
   return {
     titles: state.titles, icons: state.icons, bg: state.bg, bgImage: state.bgImage,
-    bgOpacity: state.bgOpacity, moduleOpacity: state.moduleOpacity, railPhoto: state.railPhoto,
+    bgOpacity: state.bgOpacity, moduleOpacity: state.moduleOpacity,
     annual: state.annual, calendar: state.calendar, lists: state.lists, trips: state.trips,
     travelPlans: state.travelPlans, activeTravelId: state.activeTravelId, jobs: state.jobs,
     experiments: state.experiments, experimentProjects: state.experimentProjects,
@@ -353,11 +353,13 @@ async function loadRemoteState() {
     if (data && Object.keys(data).length) {
       restoreRemoteState(data);
       renderCurrentState();
+      await loadRailPhoto();
       stateLoaded = true;
     } else if (authInfo.authEnabled) {
       // 新用户绝不继承同一台设备上另一位用户的 localStorage 备份。
       resetStateForNewUser();
       renderCurrentState();
+      await loadRailPhoto();
       stateLoaded = true;
       initialStateCreated = true;
     }
@@ -451,6 +453,23 @@ function renderRailPhoto() {
   image.hidden = !hasPhoto;
   placeholder.hidden = hasPhoto;
   if (hasPhoto) image.src = state.railPhoto;
+}
+
+async function loadRailPhoto() {
+  if (!authInfo.authEnabled) {
+    renderRailPhoto();
+    return;
+  }
+  try {
+    const response = await fetch('/api/photo', { method: 'HEAD', cache: 'no-store' });
+    if (response.ok) state.railPhoto = `/api/photo?v=${Date.now()}`;
+    else if (response.status === 404) state.railPhoto = null;
+    else throw new Error(`照片读取失败（${response.status}）`);
+    store.set('plan.railPhoto', state.railPhoto);
+    renderRailPhoto();
+  } catch (error) {
+    console.warn('读取云端照片失败：', error);
+  }
 }
 
 function compactPhoto(file) {
@@ -1882,18 +1901,21 @@ function bindEvents() {
     if (!file) return;
     e.target.value = '';
     try {
-      state.railPhoto = await compactPhoto(file);
-      save();
+      const photoDataUrl = await compactPhoto(file);
+      const photoBlob = await (await fetch(photoDataUrl)).blob();
+      const response = await fetch('/api/photo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: photoBlob,
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(payload?.error || '照片上传失败');
+      state.railPhoto = `/api/photo?v=${Date.now()}`;
+      store.set('plan.railPhoto', state.railPhoto);
       renderRailPhoto();
-      if (remoteReady) {
-        clearTimeout(remoteSaveTimer);
-        remoteSaveTimer = null;
-        const saved = await saveRemoteState();
-        if (!saved) alert('照片暂时只保存在当前浏览器。云端保存失败，请稍后重试。');
-      }
     } catch (error) {
       console.warn('照片处理失败：', error);
-      alert('无法读取这张照片，请换一张图片后重试。');
+      alert(error.message || '无法上传这张照片，请换一张图片后重试。');
     }
   });
 

@@ -9,10 +9,10 @@ from datetime import timedelta
 from functools import wraps
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from flask import Flask, jsonify, request, send_from_directory, session
+from flask import Flask, Response, jsonify, request, send_from_directory, session
 
 app = Flask(__name__, static_folder='static', static_url_path='/static')
 app.secret_key = os.environ.get('FLASK_SECRET_KEY', 'local-development-secret-change-before-deploy')
@@ -25,10 +25,13 @@ app.config.update(
 
 DATA_FILE = Path(app.root_path) / 'data' / 'plan-state.json'
 BACKUP_FILE = Path(app.root_path) / 'data' / 'plan-state.backup.json'
+PHOTO_FILE = Path(app.root_path) / 'data' / 'rail-photo.jpg'
 SUPABASE_URL = os.environ.get('SUPABASE_URL', '').rstrip('/')
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get('SUPABASE_SERVICE_ROLE_KEY', '')
 SUPABASE_PUBLISHABLE_KEY = os.environ.get('SUPABASE_PUBLISHABLE_KEY', '')
 SUPABASE_TABLE = os.environ.get('SUPABASE_STATE_TABLE', 'plan_user_states')
+SUPABASE_PHOTO_BUCKET = os.environ.get('SUPABASE_PHOTO_BUCKET', 'plan-media')
+MAX_PHOTO_BYTES = 1_200_000
 
 
 def json_response(data, status=200):
@@ -142,6 +145,45 @@ def supabase_storage_request(method, path, payload=None, extra_headers=None):
     return request_json(method, path, payload, headers)
 
 
+def supabase_storage_binary_request(method, path, payload=None, content_type=None, extra_headers=None):
+    headers = {
+        'apikey': SUPABASE_SERVICE_ROLE_KEY,
+        'Authorization': f'Bearer {SUPABASE_SERVICE_ROLE_KEY}',
+    }
+    if content_type:
+        headers['Content-Type'] = content_type
+    headers.update(extra_headers or {})
+    req = Request(f'{SUPABASE_URL}{path}', data=payload, headers=headers, method=method)
+    try:
+        with urlopen(req, timeout=12) as response:
+            return response.read(), response.headers.get('Content-Type', 'application/octet-stream')
+    except HTTPError as error:
+        if error.code == 404:
+            raise FileNotFoundError from error
+        detail = error.read().decode('utf-8', errors='replace')
+        raise RuntimeError(f'Supabase 返回 {error.code}: {detail}') from error
+    except URLError as error:
+        raise RuntimeError(f'无法连接 Supabase: {error.reason}') from error
+
+
+def ensure_supabase_photo_bucket():
+    try:
+        supabase_storage_request(
+            'POST',
+            '/storage/v1/bucket',
+            {'id': SUPABASE_PHOTO_BUCKET, 'name': SUPABASE_PHOTO_BUCKET, 'public': False},
+        )
+    except RuntimeError as error:
+        # Storage 在 bucket 已存在时会返回冲突；其余错误继续抛出给前端。
+        if '409' not in str(error) and 'already exists' not in str(error).lower():
+            raise
+
+
+def photo_object_path(user):
+    user_id = user.get('id', 'local-user') if isinstance(user, dict) else 'local-user'
+    return f'{quote(str(user_id), safe="")}/rail-photo.jpg'
+
+
 def supabase_auth_request(path, payload):
     headers = {
         'apikey': SUPABASE_PUBLISHABLE_KEY,
@@ -234,6 +276,59 @@ def login():
 def logout():
     session.clear()
     return json_response({'ok': True})
+
+
+@app.route('/api/photo', methods=['GET', 'HEAD', 'POST'])
+@require_user
+def rail_photo():
+    user = current_user()
+    if request.method == 'POST':
+        content_type = request.mimetype or ''
+        data = request.get_data(cache=False)
+        if not content_type.startswith('image/'):
+            return json_response({'error': '只能上传图片文件'}, 400)
+        if not data:
+            return json_response({'error': '图片内容为空'}, 400)
+        if len(data) > MAX_PHOTO_BYTES:
+            return json_response({'error': '图片过大，请选择较小的图片'}, 413)
+        try:
+            if is_supabase_storage_enabled() and user:
+                ensure_supabase_photo_bucket()
+                supabase_storage_binary_request(
+                    'POST',
+                    f'/storage/v1/object/{SUPABASE_PHOTO_BUCKET}/{photo_object_path(user)}',
+                    data,
+                    content_type,
+                    {'x-upsert': 'true'},
+                )
+            else:
+                PHOTO_FILE.parent.mkdir(parents=True, exist_ok=True)
+                temp_file = PHOTO_FILE.with_suffix('.tmp')
+                temp_file.write_bytes(data)
+                os.replace(temp_file, PHOTO_FILE)
+            return json_response({'ok': True})
+        except RuntimeError as error:
+            app.logger.exception('保存照片失败')
+            return json_response({'error': str(error)}, 502)
+
+    try:
+        if is_supabase_storage_enabled() and user:
+            data, content_type = supabase_storage_binary_request(
+                'GET', f'/storage/v1/object/{SUPABASE_PHOTO_BUCKET}/{photo_object_path(user)}'
+            )
+        else:
+            if not PHOTO_FILE.exists():
+                raise FileNotFoundError
+            data, content_type = PHOTO_FILE.read_bytes(), 'image/jpeg'
+    except FileNotFoundError:
+        return Response(status=404)
+    except RuntimeError as error:
+        app.logger.exception('读取照片失败')
+        return json_response({'error': str(error)}, 502)
+
+    if request.method == 'HEAD':
+        return Response(status=200)
+    return Response(data, content_type=content_type, headers={'Cache-Control': 'private, max-age=300'})
 
 
 @app.get('/api/state')
