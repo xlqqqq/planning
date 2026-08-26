@@ -24,5 +24,7 @@ state = read_local_state()
 if not state:
     raise SystemExit('未找到本地存档 data/plan-state.json，未执行迁移。')
 
-write_supabase_state(args.user_id, state)
-print(f'迁移完成：已写入 {len(state)} 个顶级状态字段。')
+version = write_supabase_state(args.user_id, state, expected_version=0)
+if version is None:
+    raise SystemExit('目标账号已经有云端存档，未覆盖已有数据。')
+print(f'迁移完成：已写入 {len(state)} 个顶级状态字段（版本 {version}）。')

@@ -17,7 +17,6 @@ const store = {
 
 /* ================= 配置 ================= */
 const EMOJIS = ['🎯','📚','🚀','💪','💼','💰','🏠','🎨','🧘','🎸','🍳','🐶','🌱','🏆','🧠','✈️','🏝️','⛰️','🏔️','🌊','🏯','🎿','🚗','🏙️','🌋','🏜️','📷','🎬','🧪','🔧','📊','🎓','❤️','☀️','🌙','⭐','🌈','🎲','🍀','🔥'];
-const TRAVEL_EMOJIS = ['✈️','🚄','🏝️','⛰️','🏔️','🌊','🏯','🎿','🚗','🏙️','🌋','🏜️'];
 const APP_NOW = new Date();
 const PLAN_TODAY = `${APP_NOW.getFullYear()}-${String(APP_NOW.getMonth() + 1).padStart(2, '0')}-${String(APP_NOW.getDate()).padStart(2, '0')}`;
 const INTERVIEW_STATUSES = ['一面', '二面', '三面', '四面', 'HR面'];
@@ -33,50 +32,16 @@ const MODULES = [
 
 const DEFAULT_TITLES = {
   annual: '2026 年计划表', calendar: '2026年8月', jobs: '简历投递情况', experiments: '实验进度',
-  reading: '阅读清单', study: '学习目标', health: '健康打卡', work: '工作项目', finance: '财务预算',
-  site: '效率计划表', todo: '待办事项 · 2026年8月6日（今日）', habit: '已完成（2）', travel: '旅行计划',
-};
-
-const WIDGET_META = {
-  todo: { icon: '✅', title: DEFAULT_TITLES.todo },
-  habit: { icon: '✓', title: DEFAULT_TITLES.habit },
+  site: '效率计划表', todo: '待办事项 · 2026年8月6日（今日）', travel: '旅行计划',
 };
 
 const DEFAULT_CHECKLISTS = {
-  reading: [
-    { text: '《人类简史》', done: true },
-    { text: '《穷查理宝典》', done: false },
-    { text: '《置身事内》', done: false },
-  ],
-  study: [
-    { text: '完成 Python 进阶课程', done: false },
-    { text: '学习数据分析', done: false },
-    { text: '考取一个证书', done: false },
-  ],
-  health: [
-    { text: '每周跑步 3 次', done: true },
-    { text: '每天 7 小时睡眠', done: false },
-    { text: '少喝奶茶', done: false },
-  ],
-  work: [
-    { text: '完成年度 KPI 项目', done: false },
-    { text: '优化工作流程', done: false },
-  ],
-  finance: [
-    { text: '存款目标 ¥50000', done: false },
-    { text: '每月记账', done: false },
-    { text: '配置保险', done: true },
-  ],
   todo: [
     { text: '阅读论文（XXXX）并做笔记', time: '09:00', level: '高', date: PLAN_TODAY, done: false },
     { text: '完成实验数据分析', time: '11:00', level: '高', date: PLAN_TODAY, done: false },
     { text: '和导师讨论实验方案', time: '14:00', level: '中', date: PLAN_TODAY, done: false },
     { text: '运动30分钟', time: '19:00', level: '低', date: PLAN_TODAY, done: false },
     { text: '学习英语1小时', time: '20:30', level: '低', date: PLAN_TODAY, done: false },
-  ],
-  habit: [
-    { text: '整理实验记录', time: '08:30', level: '低', date: PLAN_TODAY, done: true },
-    { text: '回复邮件', time: '10:15', level: '中', date: PLAN_TODAY, done: true },
   ],
 };
 
@@ -92,12 +57,6 @@ const DEFAULT_ANNUAL = {
     1: '新年计划启动', 2: '春节回家', 6: '年中复盘', 8: '制定秋季旅行',
   },
 };
-
-const DEFAULT_TRIPS = [
-  { emoji: '🏔️', name: '新疆伊犁自驾', date: '2026-08-20', status: 'ing' },
-  { emoji: '🏯', name: '日本京都红叶', date: '2026-11-15', status: 'plan' },
-  { emoji: '🎿', name: '哈尔滨雪乡',   date: '2026-12-28', status: 'plan' },
-];
 
 const DEFAULT_TRAVEL_PLANS = [
   {
@@ -155,6 +114,7 @@ let remoteSyncConflict = false;
 let syncStatusTimer = null;
 let authInfo = { authenticated: false, authEnabled: false, user: null };
 let linkedTodoIdSeed = 0;
+let transientBgImage = null;
 
 /* ================= 持久化数据读写 ================= */
 function cloneDefault(value) {
@@ -169,7 +129,7 @@ function createSignedOutState() {
     bgOpacity: 1, moduleOpacity: .68, railPhoto: null,
     annual: { target: '', goals: [], months: {} },
     calendar: { year: APP_NOW.getFullYear(), month: APP_NOW.getMonth() + 1, selected: PLAN_TODAY },
-    lists: { todo: [], habit: [] }, trips: [], travelPlans: [], activeTravelId: null,
+    lists: { todo: [] }, trips: [], travelPlans: [], activeTravelId: null,
     jobs: [], experiments: [], experimentProjects: [],
   };
 }
@@ -182,10 +142,12 @@ function clearLocalStateCache() {
 }
 
 function resetStateForSignedOutUser() {
+  transientBgImage = null;
   Object.assign(state, createSignedOutState());
 }
 
 function resetStateForNewUser() {
+  transientBgImage = null;
   Object.assign(state, {
     titles: { ...DEFAULT_TITLES },
     icons: {},
@@ -197,11 +159,13 @@ function resetStateForNewUser() {
     annual: cloneDefault(DEFAULT_ANNUAL),
     calendar: { year: APP_NOW.getFullYear(), month: APP_NOW.getMonth() + 1, selected: PLAN_TODAY },
     lists: cloneDefault(DEFAULT_CHECKLISTS),
-    trips: cloneDefault(DEFAULT_TRIPS),
+    // 保留 trips 字段仅用于兼容旧云端存档；新旅行统一使用 travelPlans。
+    trips: [],
     travelPlans: cloneDefault(DEFAULT_TRAVEL_PLANS),
     activeTravelId: DEFAULT_TRAVEL_PLANS[0].id,
     jobs: cloneDefault(DEFAULT_JOBS),
-    experiments: cloneDefault(DEFAULT_EXPERIMENTS),
+    // 保留 experiments 字段仅用于兼容旧云端存档；新实验统一归属 experimentProjects。
+    experiments: [],
     experimentProjects: cloneDefault(DEFAULT_EXPERIMENT_PROJECTS),
   });
   state.travelPlans.forEach(syncTravelTodos);
@@ -212,7 +176,6 @@ function renderCurrentState() {
   applyBg();
   renderCards();
   renderWidgetList('todo');
-  renderTrips();
   renderTravelCard();
   renderRailPhoto();
   updateTodoHeading();
@@ -221,17 +184,16 @@ function renderCurrentState() {
 // 将旧版通用模板的默认标题迁移到参考 UI，不覆盖用户后来自己改过的标题。
 if (state.titles.site === '2026 计划') state.titles.site = DEFAULT_TITLES.site;
 if (state.titles.annual === '2026 年度计划表') state.titles.annual = DEFAULT_TITLES.annual;
-if (state.titles.habit === '习惯打卡' || state.titles.habit === '已完成') state.titles.habit = DEFAULT_TITLES.habit;
 if (state.titles.todo === '今日待办' || state.titles.todo === '待办事项') state.titles.todo = DEFAULT_TITLES.todo;
 if (state.bg && state.bg.css === BG_PRESETS[0].css) state.bg = { type: 'preset', css: DEFAULT_BG };
 if (!Number.isFinite(Number(state.bgOpacity))) state.bgOpacity = 1;
 if (!Number.isFinite(Number(state.moduleOpacity))) state.moduleOpacity = .68;
 if (!Array.isArray(state.annual.goals)) state.annual.goals = DEFAULT_ANNUAL.goals.map(goal => ({ ...goal }));
-['todo', 'habit'].forEach(key => (state.lists[key] || []).forEach(item => { if (!item.date) item.date = PLAN_TODAY; }));
+['todo'].forEach(key => (state.lists[key] || []).forEach(item => { if (!item.date) item.date = PLAN_TODAY; }));
 if (!Array.isArray(state.jobs)) state.jobs = DEFAULT_JOBS.map(job => ({ ...job }));
 state.jobs.forEach(job => { if (!job.position && job.role) job.position = job.role; });
 state.jobs.forEach(job => { if (job.status === '面试中') job.status = '一面'; });
-if (!Array.isArray(state.experiments)) state.experiments = DEFAULT_EXPERIMENTS.map(experiment => ({ ...experiment }));
+if (!Array.isArray(state.experiments)) state.experiments = [];
 if (!Array.isArray(state.experimentProjects)) {
   // 示例只在 resetStateForNewUser() 的首次初始化中创建；旧数据缺少项目列表时不再自动补回示例。
   state.experimentProjects = [];
@@ -372,6 +334,7 @@ async function saveImmediately(failureMessage) {
 }
 
 function restoreRemoteState(data) {
+  transientBgImage = null;
   const fields = Object.keys(stateSnapshot());
   fields.forEach(key => {
     if (Object.prototype.hasOwnProperty.call(data, key)) state[key] = data[key];
@@ -473,10 +436,11 @@ async function ensureAuthenticated() {
 function applyBg() {
   const el = $('#bgLayer');
   const b = state.bg;
+  const image = transientBgImage || state.bgImage;
   el.style.opacity = state.bgOpacity;
   document.documentElement.style.setProperty('--module-alpha', state.moduleOpacity);
-  if (b.type === 'image' && state.bgImage) {
-    el.style.backgroundImage = `url(${state.bgImage})`;
+  if (image) {
+    el.style.backgroundImage = `url(${image})`;
   } else if (b.type === 'color') {
     el.style.backgroundImage = 'none';
     el.style.backgroundColor = b.color;
@@ -565,14 +529,24 @@ function compactPhoto(file) {
 }
 
 function setBgPreset(css) {
+  transientBgImage = null;
   state.bg = { type: 'preset', css };
+  state.bgImage = null;
   save(); applyBg(); refreshPresetGrid();
 }
 function setBgColor(color) {
+  transientBgImage = null;
   state.bg = { type: 'color', color };
+  state.bgImage = null;
   save(); applyBg(); refreshPresetGrid();
 }
 function setBgImage(dataUrl, persist = true) {
+  if (!persist) {
+    transientBgImage = dataUrl;
+    applyBg();
+    return;
+  }
+  transientBgImage = null;
   state.bg = { type: 'image', image: true };
   state.bgImage = dataUrl;
   if (persist) save();
@@ -672,14 +646,6 @@ function renderCardPreview(id) {
   } else if (id === 'experiments') {
     const projects = state.experimentProjects || [];
     box.innerHTML = `<div class="experiment-project-list">${projects.map(project => `<section class="experiment-project-card"><div class="experiment-project-head"><b>${esc(project.name)}</b><small>${project.experiments.length} 个实验</small></div><div class="data-table experiments-table experiment-project-table"><div class="table-head"><span>实验名称</span><span>时间</span><span>计划</span><span>完成情况</span><span>备注</span></div>${project.experiments.map(r => `<div class="table-row"><span>${esc(r.name)}</span><span>${esc(r.time)}</span><span>${esc(r.plan)}</span><span class="experiment-progress"><i style="width:${Math.min(100, Math.max(0, Number(r.progress) || 0))}%"></i><em>${Math.min(100, Math.max(0, Number(r.progress) || 0))}%</em></span><span>${esc(r.note)}</span></div>`).join('') || '<div class="experiment-empty">该项目暂无实验</div>'}</div></section>`).join('') || '<div class="experiment-empty">暂无项目，点击右上角“新建实验”创建。</div>'}</div>`;
-  } else {
-    const items = state.lists[id] || [];
-    const done = items.filter(i => i.done).length;
-    const pct = items.length ? Math.round(done / items.length * 100) : 0;
-    box.innerHTML = `<div class="mini-progress">
-      <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-      <span>${done}/${items.length}</span>
-    </div>`;
   }
 }
 
@@ -748,22 +714,6 @@ function reorderAnnualGoals(fromIndex, toIndex) {
   goals.splice(toIndex, 0, moved);
   save(); renderCardPreview('annual');
 }
-
-function renderTrips() {
-  const ul = $('#tripList');
-  if (!ul) return;
-  ul.innerHTML = state.trips.map((t, i) => `
-    <li class="trip-item" data-i="${i}">
-      <span class="trip-emoji">${t.emoji}</span>
-      <div class="trip-info">
-        <div class="trip-name">${esc(t.name)}</div>
-        <div class="trip-date">${esc(t.date || '待定')}</div>
-      </div>
-      <span class="trip-status ${t.status}">${tripStatusText(t.status)}</span>
-    </li>`).join('');
-  if (!state.trips.length) ul.innerHTML = '<li style="justify-content:center;color:#9aa1b5;font-size:12px">还没有旅行计划,点下面按钮添加 🧳</li>';
-}
-function tripStatusText(s) { return { plan: '计划中', ing: '进行中', done: '已完成' }[s] || '计划中'; }
 
 function activeTravelPlan() {
   return state.travelPlans.find(plan => plan.id === state.activeTravelId) || null;
@@ -885,8 +835,7 @@ function isLeap(y) { return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; }
 
 /* ================= 弹窗:放大模块 ================= */
 function openModal(moduleId, allowTitleEdit = false) {
-  const m = MODULES.find(x => x.id === moduleId) ||
-    (WIDGET_META[moduleId] ? { id: moduleId, ...WIDGET_META[moduleId], type: 'checklist' } : null);
+  const m = MODULES.find(x => x.id === moduleId);
   if (!m) return;
   activeModule = m.id;
   $('#modalIconBtn').textContent = state.icons[m.id] || m.icon;
@@ -896,13 +845,7 @@ function openModal(moduleId, allowTitleEdit = false) {
   if (m.type === 'annual') renderAnnualBody();
   else if (m.type === 'jobs') renderJobsBody();
   else if (m.type === 'experiments') renderExperimentsBody();
-  else if (m.type === 'checklist') renderChecklistBody(m.id);
-  else if (m.type === 'calendar') renderCalendarBody();
   $('#modalOverlay').classList.add('open');
-}
-
-function renderCalendarBody() {
-  $('#modalBody').innerHTML = `<h4>2026 年 8 月</h4><div class="calendar-large">${Array.from({length:31}, (_,i) => `<button>${i + 1}</button>`).join('')}</div><p class="hint">点击日期可在月度记录中安排事项。</p>`;
 }
 
 function closeModal() { $('#modalOverlay').classList.remove('open'); activeModule = null; }
@@ -935,33 +878,6 @@ function renderAnnualBody() {
         </div>`;
       }).join('')}
     </div>`;
-}
-
-function renderChecklistBody(id) {
-  const items = state.lists[id] || [];
-  const done = items.filter(i => i.done).length;
-  const pct = items.length ? Math.round(done / items.length * 100) : 0;
-  $('#modalBody').innerHTML = `
-    <div class="modal-progress">
-      <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-      <span>${done}/${items.length} · ${pct}%</span>
-    </div>
-    <ul class="item-list" data-modal-list>
-      ${items.map((it, i) => `
-        <li class="${it.done ? 'done' : ''}" data-i="${i}">
-          <span class="item-check ${it.done ? 'checked' : ''}" data-check>${it.done ? '✓' : ''}</span>
-          <span class="item-text" contenteditable="true" spellcheck="false">${esc(it.text)}</span>
-          <button class="item-del" data-del title="删除">✕</button>
-        </li>`).join('')}
-    </ul>
-    <div class="check-add-row">
-      <input placeholder="添加新内容,回车确认…" data-add-input>
-      <button data-add-btn>添加</button>
-    </div>`;
-  if (!items.length) {
-    const ul = $('#modalBody [data-modal-list]');
-    ul.innerHTML = '<li style="justify-content:center;color:#9aa1b5;font-size:12.5px">暂无内容,在下方输入添加</li>';
-  }
 }
 
 function renderJobsBody() {
@@ -1122,33 +1038,6 @@ function syncExperimentTodos(project, experiment) {
     !unusedIds.includes(todo.id) && !(todo.source === `experiment:${experiment.id}` && !nextIds.includes(todo.id))
   );
   experiment.todoIds = nextIds;
-}
-
-function renderTravelBody() {
-  $('#modalBody').innerHTML = `
-    <h4>添加旅行计划</h4>
-    <div class="trip-form">
-      <input placeholder="目的地,如:云南大理" data-trip-name>
-      <input placeholder="日期,如:2026-10-01" data-trip-date>
-      <button data-trip-add>添加</button>
-    </div>
-    <h4>已规划的旅行</h4>
-    <ul class="modal-trip-list">
-      ${state.trips.map((t, i) => `
-        <li class="modal-trip" data-i="${i}">
-          <span class="trip-emoji">${t.emoji}</span>
-          <div class="trip-info">
-            <div class="trip-name">${esc(t.name)}</div>
-            <div class="trip-date">${esc(t.date || '日期待定')}</div>
-          </div>
-          <button class="trip-status-toggle" data-status-toggle title="切换状态">${tripStatusText(t.status)}</button>
-          <button class="item-del" data-del title="删除">✕</button>
-        </li>`).join('')}
-    </ul>`;
-  if (!state.trips.length) {
-    const ul = $('#modalBody .modal-trip-list');
-    ul.innerHTML = '<li style="color:#9aa1b5;font-size:13px">还没有旅行计划,快添加一个吧 🧳</li>';
-  }
 }
 
 /* 旅行:点击任意位置打开旅行放大弹窗 */
@@ -1610,54 +1499,6 @@ function bindEvents() {
       save(); renderAnnualBody(); renderCardPreview('annual');
       return;
     }
-    const check = e.target.closest('[data-check]');
-    if (check) {
-      const li = check.closest('li');
-      const i = +li.dataset.i;
-      if (activeModule === 'travel') {
-        state.trips[i].status = 'done';
-      } else {
-        const key = modalListKey();
-        if (!key) return;
-        state.lists[key][i].done = !state.lists[key][i].done;
-      }
-      save(); refreshModalAfterChange();
-      return;
-    }
-    const del = e.target.closest('[data-del]');
-    if (del) {
-      const li = del.closest('li');
-      const i = +li.dataset.i;
-      if (activeModule === 'travel') state.trips.splice(i, 1);
-      else { const key = modalListKey(); if (!key) return; state.lists[key].splice(i, 1); }
-      save(); refreshModalAfterChange();
-      return;
-    }
-    const add = e.target.closest('[data-add-btn]');
-    if (add) { const inp = $('#modalBody [data-add-input]'); commitAdd(inp); return; }
-    const tripAdd = e.target.closest('[data-trip-add]');
-    if (tripAdd) {
-      const name = $('#modalBody [data-trip-name]').value.trim();
-      const date = $('#modalBody [data-trip-date]').value.trim();
-      if (!name) return;
-      state.trips.push({ emoji: TRAVEL_EMOJIS[state.trips.length % TRAVEL_EMOJIS.length], name, date, status: 'plan' });
-      save(); renderTravelBody(); renderTrips();
-      return;
-    }
-    const st = e.target.closest('[data-status-toggle]');
-    if (st) {
-      const li = st.closest('li');
-      const i = +li.dataset.i;
-      const order = ['plan', 'ing', 'done'];
-      const cur = state.trips[i].status;
-      state.trips[i].status = order[(order.indexOf(cur) + 1) % 3];
-      save(); renderTravelBody(); renderTrips();
-    }
-  });
-  $('#modalBody').addEventListener('keydown', e => {
-    if (e.key !== 'Enter') return;
-    const inp = e.target.closest('[data-add-input]');
-    if (inp) { e.preventDefault(); commitAdd(inp); }
   });
   $('#modalBody').addEventListener('change', e => {
     const jobField = e.target.closest('[data-job-field]');
@@ -1749,43 +1590,10 @@ function bindEvents() {
     } else if (e.target.matches('[data-annual-target]')) {
       state.annual.target = e.target.value;
       save();
-    } else if (e.target.closest('[data-modal-list]') || e.target.matches('.item-text')) {
-      // 列表文本编辑:在 blur 时统一保存
     }
   });
-  $('#modalBody').addEventListener('blur', e => {
-    const txt = e.target.closest('.item-text');
-    if (!txt || !activeModule) return;
-    const li = txt.closest('li');
-    const i = +li.dataset.i;
-    if (activeModule === 'travel') { state.trips[i].name = txt.textContent.trim() || '未命名'; }
-    else { const key = modalListKey(); if (!key) return; state.lists[key][i].text = txt.textContent.trim() || '未命名'; }
-    save(); refreshModalAfterChange();
-  }, true);
 
-  function modalListKey() {
-    if (activeModule === 'travel') return null;
-    return activeModule;
-  }
-  function commitAdd(inp) {
-    const v = inp.value.trim();
-    if (!v) return;
-    state.lists[activeModule] = state.lists[activeModule] || [];
-    state.lists[activeModule].push({ text: v, date: state.calendar.selected, done: false });
-    save(); refreshModalAfterChange();
-  }
-  function refreshModalAfterChange() {
-    if (activeModule === 'travel') renderTravelBody();
-    else if (activeModule === 'annual') renderAnnualBody();
-    else if (activeModule === 'jobs') renderJobsBody();
-    else if (activeModule === 'experiments') renderExperimentsBody();
-    else renderChecklistBody(activeModule);
-    if (activeModule !== 'annual') renderCardPreview(activeModule);
-    renderTrips();
-    renderWidgetList('todo');
-  }
-
-  /* --- 侧栏待办/习惯 --- */
+  /* --- 侧栏待办 --- */
   $$('.widget').forEach(w => {
     const key = w.dataset.widget;
     if (!key) return;
@@ -1814,7 +1622,6 @@ function bindEvents() {
       });
     }
     w.addEventListener('click', e => {
-      if (key === 'todo' && e.target.closest('[data-widget="habit"]')) return;
       const widgetTitle = e.target.closest('[data-widget-title]');
       if (widgetTitle) return;
       const check = e.target.closest('[data-check]');
@@ -1837,7 +1644,6 @@ function bindEvents() {
       if (key && key !== 'todo' && e.target.closest('.widget-head')) openModal(key);
     });
     w.addEventListener('blur', e => {
-      if (key === 'todo' && e.target.closest('[data-widget="habit"]')) return;
       const title = e.target.closest('[data-widget-title]');
       if (!title) return;
       state.titles[key] = title.textContent.trim() || DEFAULT_TITLES[key];
@@ -1885,7 +1691,7 @@ function bindEvents() {
     if (e.target.closest('[data-open-travel-export]')) { openTravelExportModal(); return; }
     const btn = e.target.closest('[data-open-travel]');
     if (btn) { openTravel(); return; }
-    if (e.target.closest('.trip-item') || e.target.closest('.widget-head')) openTravel();
+    if (e.target.closest('.widget-head')) openTravel();
   });
   $('#travelCard').addEventListener('click', e => {
     const directoryItem = e.target.closest('[data-travel-directory]');
@@ -1963,8 +1769,6 @@ function bindEvents() {
   });
   $('#btnResetBg').addEventListener('click', () => {
     setBgPreset(DEFAULT_BG);
-    state.bgImage = null;
-    save(); applyBg();
     $('#bgHint').textContent = '已恢复默认背景';
   });
   $('#bgFile').addEventListener('change', e => {
@@ -2038,11 +1842,10 @@ function esc(s) {
 }
 
 save();
-applyBg();
-renderCards();
-renderWidgetList('todo');
-renderTrips();
-renderTravelCard();
+  applyBg();
+  renderCards();
+  renderWidgetList('todo');
+  renderTravelCard();
 renderRailPhoto();
 renderPresetGrid();
 tickClock();
