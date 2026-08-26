@@ -283,14 +283,24 @@ function queueRemoteSave() {
   }, 180);
 }
 
-function saveRemoteState(keepalive = false) {
-  return fetch('/api/state', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(stateSnapshot()),
-    cache: 'no-store',
-    keepalive,
-  }).catch(() => console.warn('服务端保存失败，已保留浏览器本地备份。'));
+async function saveRemoteState(keepalive = false) {
+  try {
+    const response = await fetch('/api/state', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(stateSnapshot()),
+      cache: 'no-store',
+      keepalive,
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(payload?.error || `服务端保存失败（${response.status}）`);
+    }
+    return true;
+  } catch (error) {
+    console.warn('服务端保存失败，已保留浏览器本地备份。', error);
+    return false;
+  }
 }
 
 function flushRemoteSave() {
@@ -431,6 +441,35 @@ function renderRailPhoto() {
   image.hidden = !hasPhoto;
   placeholder.hidden = hasPhoto;
   if (hasPhoto) image.src = state.railPhoto;
+}
+
+function compactPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    image.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const maxSide = 960;
+      const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+
+      let quality = .82;
+      let dataUrl = canvas.toDataURL('image/jpeg', quality);
+      while (dataUrl.length > 950000 && quality > .45) {
+        quality -= .1;
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
+      }
+      resolve(dataUrl);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('无法读取这张图片'));
+    };
+    image.src = objectUrl;
+  });
 }
 
 function setBgPreset(css) {
@@ -1821,16 +1860,24 @@ function bindEvents() {
   });
 
   $('#railPhotoCard').addEventListener('click', () => $('#railPhotoFile').click());
-  $('#railPhotoFile').addEventListener('change', e => {
+  $('#railPhotoFile').addEventListener('change', async e => {
     const file = e.target.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      state.railPhoto = reader.result;
-      save(); renderRailPhoto();
-    };
-    reader.readAsDataURL(file);
     e.target.value = '';
+    try {
+      state.railPhoto = await compactPhoto(file);
+      save();
+      renderRailPhoto();
+      if (remoteReady) {
+        clearTimeout(remoteSaveTimer);
+        remoteSaveTimer = null;
+        const saved = await saveRemoteState();
+        if (!saved) alert('照片暂时只保存在当前浏览器。云端保存失败，请稍后重试。');
+      }
+    } catch (error) {
+      console.warn('照片处理失败：', error);
+      alert('无法读取这张照片，请换一张图片后重试。');
+    }
   });
 
   /* --- 图标面板 --- */
