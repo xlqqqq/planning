@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2026 计划仪表盘</title>
+<link rel="stylesheet" href="/static/css/style.css?v=20260826demo">
+</head>
+<body>
+
+<!-- 背景层 -->
+<div class="bg-layer" id="bgLayer"></div>
+
+<!-- 公开版本的用户认证；本地未配置 Supabase 时不会显示 -->
+<div class="auth-overlay" id="authOverlay" aria-hidden="true">
+  <form class="auth-card" id="authForm">
+    <span class="auth-icon">🗓️</span>
+    <h2>登录效率计划表</h2>
+    <p>登录后，你的计划仅自己可见。</p>
+    <input id="authEmail" type="email" autocomplete="email" placeholder="邮箱" required>
+    <input id="authPassword" type="password" autocomplete="current-password" placeholder="密码（至少 8 位）" required>
+    <p class="auth-error" id="authError" role="alert"></p>
+    <button type="submit">登录</button>
+    <button class="auth-signup" type="button" id="authSignup">创建账号</button>
+  </form>
+</div>
+
+<!-- 顶部导航 -->
+<header class="topbar">
+  <div class="topbar-left">
+    <button class="top-menu" aria-label="菜单">☰</button>
+    <h1 class="site-title" id="siteTitle" contenteditable="true" spellcheck="false" title="点击编辑站点标题">效率计划表</h1>
+    <span class="today" id="today"></span>
+  </div>
+  <div class="topbar-right">
+    <button class="btn-demo" id="btnDemo" type="button">示例</button>
+    <button class="btn-bg" id="btnBg">♧ 更换背景</button>
+    <button class="top-avatar" id="accountButton" type="button" title="账户">Z</button>
+  </div>
+</header>
+
+<!-- 主体布局 -->
+<main class="layout">
+  <aside class="left-rail" id="leftRail">
+    <section class="rail-card countdown-card">
+      <span class="rail-icon">⌛</span>
+      <h3>距离 2027 年</h3>
+      <span class="countdown-number"><strong id="yearCountdown">--</strong><span class="countdown-unit">天</span></span>
+      <p id="countdownDate"></p>
+    </section>
+    <button class="rail-card photo-card" id="railPhotoCard" title="点击上传照片">
+      <img id="railPhotoImage" alt="旅行照片" hidden>
+      <span class="photo-placeholder" id="railPhotoPlaceholder">＋<small>点击放入照片</small></span>
+    </button>
+    <input type="file" id="railPhotoFile" accept="image/*" hidden>
+  </aside>
+  <section class="main-grid" id="mainGrid">
+    <!-- 模块卡片由 JS 渲染 -->
+  </section>
+
+  <aside class="side-panel" id="sidePanel">
+
+    <div class="widget" data-widget="todo">
+      <div class="widget-head">
+        <span class="widget-icon">✅</span>
+        <h3 data-widget-title="todo">待办事项 · 2026年8月6日（今日）</h3>
+        <button class="mini-add" data-widget-add="todo" title="添加待办">＋</button>
+      </div>
+      <ul class="item-list" data-list="todo"></ul>
+    </div>
+
+  </aside>
+
+  <section class="travel-widget travel-section" id="travelCard"></section>
+</main>
+
+<!-- 模块放大弹窗 -->
+<div class="overlay" id="modalOverlay">
+  <div class="modal">
+    <div class="modal-head">
+      <button class="icon-btn" id="modalIconBtn" title="修改图标"></button>
+      <input class="modal-title" id="modalTitle" spellcheck="false" />
+      <button class="modal-close" id="modalClose" title="关闭 (Esc)">✕</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<!-- 背景选择面板 -->
+<div class="overlay" id="bgOverlay">
+  <div class="panel">
+    <div class="panel-head">
+      <h2>🎨 更换背景</h2>
+      <button class="modal-close" data-close="bgOverlay">✕</button>
+    </div>
+    <div class="panel-body">
+      <h4>预设背景</h4>
+      <div class="preset-grid" id="presetGrid"></div>
+      <h4>自定义</h4>
+      <div class="custom-row">
+        <label class="color-pick">
+          纯色
+          <input type="color" id="customColor" value="#4e4376">
+        </label>
+        <label class="upload-pick">
+          上传图片
+          <input type="file" id="bgFile" accept="image/*" hidden>
+        </label>
+        <button class="btn-ghost" id="btnRandom">🎲 随机</button>
+        <button class="btn-ghost" id="btnResetBg">↺ 恢复默认</button>
+      </div>
+      <label class="bg-opacity-control">背景透明度 <input type="range" id="bgOpacity" min="20" max="100" value="100"><output id="bgOpacityValue">100%</output></label>
+      <label class="bg-opacity-control">模块透明度 <input type="range" id="moduleOpacity" min="20" max="100" value="68"><output id="moduleOpacityValue">68%</output></label>
+      <p class="hint" id="bgHint"></p>
+    </div>
+  </div>
+</div>
+
+<!-- 图标选择面板 -->
+<div class="overlay" id="iconOverlay">
+  <div class="panel small">
+    <div class="panel-head">
+      <h2>选择图标</h2>
+      <button class="modal-close" data-close="iconOverlay">✕</button>
+    </div>
+    <div class="panel-body">
+      <div class="emoji-grid" id="emojiGrid"></div>
+    </div>
+  </div>
+</div>
+
+<script src="/static/js/app.js?v=20260826demo"></script>
+</body>
+</html>
