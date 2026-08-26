@@ -760,7 +760,8 @@ async function croppedPhotoBlob() {
   if (!photoCropState) throw new Error('请先选择一张照片');
   const stage = $('#photoCropStage');
   const { width } = stage.getBoundingClientRect();
-  const outputSize = 960;
+  // 左侧照片卡片无需大图；720px 在高分屏仍清晰，文件体积通常可降到原来的 1/3 左右。
+  const outputSize = 720;
   const multiplier = outputSize / width;
   const canvas = document.createElement('canvas');
   canvas.width = outputSize;
@@ -773,12 +774,21 @@ async function croppedPhotoBlob() {
     photoCropState.image.naturalWidth * photoCropState.scale * multiplier,
     photoCropState.image.naturalHeight * photoCropState.scale * multiplier,
   );
-  let blob = await canvasToJpegBlob(canvas, .84);
-  let quality = .74;
-  while (blob && blob.size > 1_080_000 && quality >= .44) {
+  let blob = await canvasToJpegBlob(canvas, .78);
+  let quality = .68;
+  while (blob && blob.size > 540_000 && quality >= .44) {
     blob = await canvasToJpegBlob(canvas, quality);
     quality -= .1;
   }
+  // 极少数高噪点照片在低质量下仍偏大，再缩一次，避免上传到服务端后才失败。
+  if (blob && blob.size > 620_000) {
+    const smaller = document.createElement('canvas');
+    smaller.width = 600;
+    smaller.height = 600;
+    smaller.getContext('2d').drawImage(canvas, 0, 0, 600, 600);
+    blob = await canvasToJpegBlob(smaller, .66);
+  }
+  if (blob && blob.size > 640_000) throw new Error('图片细节过多，请换一张照片后重试');
   if (!blob) throw new Error('照片裁剪失败');
   return blob;
 }

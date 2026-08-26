@@ -35,6 +35,7 @@ SUPABASE_SERVICE_ROLE_KEY = os.environ.get('SUPABASE_SERVICE_ROLE_KEY', '')
 SUPABASE_PUBLISHABLE_KEY = os.environ.get('SUPABASE_PUBLISHABLE_KEY', '')
 SUPABASE_TABLE = os.environ.get('SUPABASE_STATE_TABLE', 'plan_user_states')
 SUPABASE_PHOTO_BUCKET = os.environ.get('SUPABASE_PHOTO_BUCKET', 'plan-media')
+# 新前端会将照片压到约 540KB；保留较高服务端上限以兼容尚未刷新的旧页面。
 MAX_PHOTO_BYTES = 1_200_000
 MAX_BACKGROUND_BYTES = 1_800_000
 ALLOWED_IMAGE_MIME_TYPES = {'image/jpeg', 'image/png', 'image/webp'}
@@ -43,6 +44,8 @@ ALLOWED_IMAGE_MIME_TYPES = {'image/jpeg', 'image/png', 'image/webp'}
 # 但能阻挡同一实例上的暴力登录、邮件轰炸和异常上传。
 RATE_LIMIT_BUCKETS = defaultdict(deque)
 RATE_LIMIT_LOCK = Lock()
+MEDIA_BUCKET_LOCK = Lock()
+MEDIA_BUCKET_READY = False
 
 
 def json_response(data, status=200):
@@ -224,16 +227,23 @@ def supabase_storage_binary_request(method, path, payload=None, content_type=Non
 
 
 def ensure_supabase_photo_bucket():
-    try:
-        supabase_storage_request(
-            'POST',
-            '/storage/v1/bucket',
-            {'id': SUPABASE_PHOTO_BUCKET, 'name': SUPABASE_PHOTO_BUCKET, 'public': False},
-        )
-    except RuntimeError as error:
-        # Storage 在 bucket 已存在时会返回冲突；其余错误继续抛出给前端。
-        if '409' not in str(error) and 'already exists' not in str(error).lower():
-            raise
+    global MEDIA_BUCKET_READY
+    if MEDIA_BUCKET_READY:
+        return
+    with MEDIA_BUCKET_LOCK:
+        if MEDIA_BUCKET_READY:
+            return
+        try:
+            supabase_storage_request(
+                'POST',
+                '/storage/v1/bucket',
+                {'id': SUPABASE_PHOTO_BUCKET, 'name': SUPABASE_PHOTO_BUCKET, 'public': False},
+            )
+        except RuntimeError as error:
+            # Storage 在 bucket 已存在时会返回冲突；其余错误继续抛出给前端。
+            if '409' not in str(error) and 'already exists' not in str(error).lower():
+                raise
+        MEDIA_BUCKET_READY = True
 
 
 def photo_object_path(user):
@@ -622,6 +632,15 @@ def media_asset(object_path, local_file, byte_limit, label):
             return json_response({'error': str(error)}, 502)
 
     try:
+        if request.method == 'HEAD':
+            if is_supabase_storage_enabled() and user:
+                # 登录时仅确认文件存在，不再下载整张私有图片。
+                supabase_storage_binary_request(
+                    'HEAD', f'/storage/v1/object/{SUPABASE_PHOTO_BUCKET}/{object_path(user)}'
+                )
+            elif not local_file.exists():
+                raise FileNotFoundError
+            return Response(status=200)
         if is_supabase_storage_enabled() and user:
             data, content_type = supabase_storage_binary_request(
                 'GET', f'/storage/v1/object/{SUPABASE_PHOTO_BUCKET}/{object_path(user)}'
@@ -636,8 +655,6 @@ def media_asset(object_path, local_file, byte_limit, label):
         app.logger.exception('读取%s失败', label)
         return json_response({'error': str(error)}, 502)
 
-    if request.method == 'HEAD':
-        return Response(status=200)
     return Response(data, content_type=content_type, headers={'Cache-Control': 'private, max-age=300'})
 
 
