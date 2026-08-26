@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>2026 计划仪表盘</title>
-<link rel="stylesheet" href="/static/css/style.css?v=20260826cleanup">
+<link rel="stylesheet" href="/static/css/style.css?v=20260826public">
 </head>
 <body>
 
@@ -20,8 +20,19 @@
     <input id="authEmail" type="email" autocomplete="email" placeholder="邮箱" required>
     <input id="authPassword" type="password" autocomplete="current-password" placeholder="密码（至少 8 位）" required>
     <p class="auth-error" id="authError" role="alert"></p>
-    <button type="submit">登录</button>
-    <button class="auth-signup" type="button" id="authSignup">创建账号</button>
+    <div id="authMainActions">
+      <button type="submit">登录</button>
+      <button class="auth-signup" type="button" id="authSignup">创建账号</button>
+      <div class="auth-links">
+        <button type="button" id="authForgot">忘记密码</button>
+        <button type="button" id="authResend">重发确认邮件</button>
+      </div>
+    </div>
+    <div class="auth-reset-actions" id="authResetActions" hidden>
+      <input id="authNewPassword" type="password" autocomplete="new-password" placeholder="设置新密码（至少 8 位）">
+      <button type="button" id="authPasswordUpdate">保存新密码</button>
+      <button class="auth-signup" type="button" id="authCancelReset">返回登录</button>
+    </div>
   </form>
 </div>
 
@@ -48,9 +59,10 @@
       <span class="countdown-number"><strong id="yearCountdown">--</strong><span class="countdown-unit">天</span></span>
       <p id="countdownDate"></p>
     </section>
-    <button class="rail-card photo-card" id="railPhotoCard" title="点击上传照片">
+    <button class="rail-card photo-card" id="railPhotoCard" type="button" title="点击更换照片">
       <img id="railPhotoImage" alt="旅行照片" hidden>
       <span class="photo-placeholder" id="railPhotoPlaceholder">＋<small>点击放入照片</small></span>
+      <span class="photo-action" id="railPhotoAction" hidden>更换照片</span>
     </button>
     <input type="file" id="railPhotoFile" accept="image/*" hidden>
   </aside>
@@ -83,6 +95,45 @@
       <button class="modal-close" id="modalClose" title="关闭 (Esc)">✕</button>
     </div>
     <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<!-- 照片裁剪：选择图片后可缩放并拖动，确认才覆盖原照片 -->
+<div class="overlay" id="photoCropOverlay">
+  <div class="panel photo-crop-panel">
+    <div class="panel-head">
+      <h2>裁剪照片</h2>
+      <button class="modal-close" data-close="photoCropOverlay">✕</button>
+    </div>
+    <div class="panel-body">
+      <p class="hint">拖动图片调整位置，缩放后确认覆盖。旧照片会被替换，不会额外占用空间。</p>
+      <div class="photo-crop-stage" id="photoCropStage"><img id="photoCropImage" alt="照片裁剪预览"></div>
+      <label class="photo-zoom">缩放 <input id="photoCropZoom" type="range" min="100" max="300" value="100"><output id="photoCropZoomValue">100%</output></label>
+      <div class="photo-crop-actions">
+        <button class="btn-ghost" type="button" data-close="photoCropOverlay">取消</button>
+        <button class="danger-ghost" type="button" id="photoRemove" hidden>移除照片</button>
+        <button class="crop-save" type="button" id="photoCropSave">覆盖保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 账户与隐私 -->
+<div class="overlay" id="accountOverlay">
+  <div class="panel small account-panel">
+    <div class="panel-head">
+      <h2>账户与隐私</h2>
+      <button class="modal-close" data-close="accountOverlay">✕</button>
+    </div>
+    <div class="panel-body">
+      <p class="account-email" id="accountEmail"></p>
+      <button class="account-logout" type="button" id="accountLogout">退出登录</button>
+      <div class="account-danger">
+        <b>注销账号</b>
+        <p>删除账号、全部计划、照片和背景图片。此操作无法恢复。</p>
+        <button type="button" id="accountDelete">删除账号和全部数据</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -129,6 +180,6 @@
   </div>
 </div>
 
-<script src="/static/js/app.js?v=20260826cleanup"></script>
+<script src="/static/js/app.js?v=20260826public"></script>
 </body>
 </html>

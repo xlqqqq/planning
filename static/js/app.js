@@ -114,7 +114,10 @@ let remoteSyncConflict = false;
 let syncStatusTimer = null;
 let authInfo = { authenticated: false, authEnabled: false, user: null };
 let linkedTodoIdSeed = 0;
-let transientBgImage = null;
+let backgroundImageUrl = null;
+let legacyBackgroundImage = null;
+let photoCropState = null;
+let photoDragState = null;
 
 /* ================= 持久化数据读写 ================= */
 function cloneDefault(value) {
@@ -142,12 +145,14 @@ function clearLocalStateCache() {
 }
 
 function resetStateForSignedOutUser() {
-  transientBgImage = null;
+  backgroundImageUrl = null;
+  legacyBackgroundImage = null;
   Object.assign(state, createSignedOutState());
 }
 
 function resetStateForNewUser() {
-  transientBgImage = null;
+  backgroundImageUrl = null;
+  legacyBackgroundImage = null;
   Object.assign(state, {
     titles: { ...DEFAULT_TITLES },
     icons: {},
@@ -221,7 +226,8 @@ function save() {
   store.set('plan.titles', state.titles);
   store.set('plan.icons', state.icons);
   store.set('plan.bg', state.bg);
-  store.set('plan.bgImage', state.bgImage);
+  // 背景图已独立存入私有 Storage，不再把 base64 塞入浏览器或计划 JSON。
+  store.set('plan.bgImage', null);
   store.set('plan.bgOpacity', state.bgOpacity);
   store.set('plan.moduleOpacity', state.moduleOpacity);
   store.set('plan.annual', state.annual);
@@ -241,7 +247,7 @@ function save() {
 
 function stateSnapshot() {
   return {
-    titles: state.titles, icons: state.icons, bg: state.bg, bgImage: state.bgImage,
+    titles: state.titles, icons: state.icons, bg: state.bg, bgImage: null,
     bgOpacity: state.bgOpacity, moduleOpacity: state.moduleOpacity,
     annual: state.annual, calendar: state.calendar, lists: state.lists, trips: state.trips,
     travelPlans: state.travelPlans, activeTravelId: state.activeTravelId, jobs: state.jobs,
@@ -334,7 +340,8 @@ async function saveImmediately(failureMessage) {
 }
 
 function restoreRemoteState(data) {
-  transientBgImage = null;
+  backgroundImageUrl = null;
+  legacyBackgroundImage = typeof data.bgImage === 'string' && data.bgImage.startsWith('data:image/') ? data.bgImage : null;
   const fields = Object.keys(stateSnapshot());
   fields.forEach(key => {
     if (Object.prototype.hasOwnProperty.call(data, key)) state[key] = data[key];
@@ -344,6 +351,8 @@ function restoreRemoteState(data) {
   if (!state.calendar || typeof state.calendar !== 'object') state.calendar = { year: todayYear, month: todayMonth, selected: PLAN_TODAY };
   if (!state.lists || typeof state.lists !== 'object') state.lists = { ...DEFAULT_CHECKLISTS };
   if (!state.annual || typeof state.annual !== 'object') state.annual = { ...DEFAULT_ANNUAL };
+  // 旧版本把背景 base64 写进 data；读到后仅作为一次性迁移源，绝不再写回数据库。
+  state.bgImage = null;
   if (!Array.isArray(state.travelPlans)) state.travelPlans = [];
   if (!state.travelPlans.some(plan => plan.id === state.activeTravelId)) state.activeTravelId = state.travelPlans[0]?.id || null;
   if (!Array.isArray(state.experimentProjects)) state.experimentProjects = [];
@@ -359,6 +368,7 @@ async function loadRemoteState() {
   remoteSyncConflict = false;
   remoteVersion = 0;
   let initialStateCreated = false;
+  let legacyBackgroundMigrated = false;
   try {
     const response = await fetch('/api/state', { cache: 'no-store' });
     const payload = response.ok ? await response.json() : null;
@@ -369,11 +379,13 @@ async function loadRemoteState() {
       restoreRemoteState(data);
       renderCurrentState();
       await loadRailPhoto();
+      legacyBackgroundMigrated = await loadUserBackground();
     } else if (authInfo.authEnabled) {
       // 新用户绝不继承同一台设备上另一位用户的 localStorage 备份。
       resetStateForNewUser();
       renderCurrentState();
       await loadRailPhoto();
+      await loadUserBackground();
       initialStateCreated = true;
     }
   } catch (error) {
@@ -383,7 +395,7 @@ async function loadRemoteState() {
     remoteReady = true;
     // 示例数据只在账号第一次没有云端存档时创建，并立即写入云端；
     // 之后重新登录会始终读取自己的已保存数据。
-    if (initialStateCreated) await saveRemoteState();
+    if (initialStateCreated || legacyBackgroundMigrated) await saveRemoteState();
   }
 }
 
@@ -392,6 +404,7 @@ function showAuthOverlay(message = '') {
   $('#authError').textContent = message;
   overlay.classList.add('open');
   overlay.setAttribute('aria-hidden', 'false');
+  if (!$('#authResetActions').hidden) return;
   setTimeout(() => $('#authEmail').focus(), 0);
 }
 
@@ -400,6 +413,106 @@ function hideAuthOverlay() {
   overlay.classList.remove('open');
   overlay.setAttribute('aria-hidden', 'true');
   $('#authError').textContent = '';
+}
+
+function showPasswordReset(message = '') {
+  $('#authMainActions').hidden = true;
+  $('#authResetActions').hidden = false;
+  $('#authEmail').hidden = true;
+  $('#authPassword').hidden = true;
+  $('#authEmail').required = false;
+  $('#authPassword').required = false;
+  showAuthOverlay(message);
+  setTimeout(() => $('#authNewPassword').focus(), 0);
+}
+
+function returnToLogin(message = '') {
+  $('#authMainActions').hidden = false;
+  $('#authResetActions').hidden = true;
+  $('#authEmail').hidden = false;
+  $('#authPassword').hidden = false;
+  $('#authEmail').required = true;
+  $('#authPassword').required = true;
+  $('#authNewPassword').value = '';
+  showAuthOverlay(message);
+}
+
+async function sendEmailAuthAction(endpoint, defaultMessage) {
+  const email = $('#authEmail').value.trim();
+  if (!email || !$('#authEmail').checkValidity()) {
+    $('#authEmail').reportValidity();
+    return;
+  }
+  const buttons = [$('#authForgot'), $('#authResend')];
+  buttons.forEach(button => { button.disabled = true; });
+  $('#authError').textContent = '';
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(data?.error || '邮件发送失败');
+    $('#authError').textContent = data?.message || defaultMessage;
+    $('#authError').classList.add('auth-success');
+  } catch (error) {
+    $('#authError').classList.remove('auth-success');
+    $('#authError').textContent = error.message || '操作失败，请稍后重试。';
+  } finally {
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+async function activateRecoveryFromUrl() {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  if (params.get('type') !== 'recovery') return false;
+  const accessToken = params.get('access_token');
+  const refreshToken = params.get('refresh_token');
+  history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`);
+  if (!accessToken || !refreshToken) {
+    returnToLogin('重设链接无效或已过期，请重新申请。');
+    return true;
+  }
+  showPasswordReset('正在验证重设链接…');
+  try {
+    const response = await fetch('/api/auth/recovery-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        access_token: accessToken,
+        refresh_token: refreshToken,
+        expires_in: Number(params.get('expires_in')) || 3600,
+      }),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(data?.error || '重设链接无效');
+    authInfo = { authenticated: true, authEnabled: true, user: data.user || null };
+    updateAccountButton(authInfo);
+    $('#authError').textContent = '请设置新的登录密码。';
+    $('#authError').classList.add('auth-success');
+  } catch (error) {
+    returnToLogin(error.message || '重设链接无效或已过期，请重新申请。');
+  }
+  return true;
+}
+
+async function logoutCurrentUser(message = '已退出登录。') {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' });
+  } finally {
+    remoteReady = false;
+    remoteSyncConflict = false;
+    clearTimeout(remoteSaveTimer);
+    remoteSaveTimer = null;
+    clearLocalStateCache();
+    resetStateForSignedOutUser();
+    renderCurrentState();
+    authInfo = { authenticated: false, authEnabled: true, user: null };
+    updateAccountButton(authInfo);
+    $('#accountOverlay').classList.remove('open');
+    returnToLogin(message);
+  }
 }
 
 function updateAccountButton(info) {
@@ -436,7 +549,7 @@ async function ensureAuthenticated() {
 function applyBg() {
   const el = $('#bgLayer');
   const b = state.bg;
-  const image = transientBgImage || state.bgImage;
+  const image = backgroundImageUrl;
   el.style.opacity = state.bgOpacity;
   document.documentElement.style.setProperty('--module-alpha', state.moduleOpacity);
   if (image) {
@@ -446,6 +559,87 @@ function applyBg() {
     el.style.backgroundColor = b.color;
   } else {
     el.style.backgroundImage = b.css;
+  }
+}
+
+async function loadUserBackground() {
+  backgroundImageUrl = null;
+  if (state.bg?.type !== 'image') {
+    applyBg();
+    return false;
+  }
+  try {
+    // 兼容旧版小于 2.5MB 的 base64 背景：首次读取时迁移到私有 Storage。
+    if (legacyBackgroundImage) {
+      const blob = await (await fetch(legacyBackgroundImage)).blob();
+      const response = await fetch('/api/background', {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: await compressBackgroundBlob(blob),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(payload?.error || '旧背景迁移失败');
+      legacyBackgroundImage = null;
+      backgroundImageUrl = `/api/background?v=${Date.now()}`;
+      applyBg();
+      return true;
+    }
+    const response = await fetch('/api/background', { method: 'HEAD', cache: 'no-store' });
+    if (response.ok) backgroundImageUrl = `/api/background?v=${Date.now()}`;
+    else if (response.status === 404) state.bg = { type: 'preset', css: DEFAULT_BG };
+    else throw new Error(`背景读取失败（${response.status}）`);
+  } catch (error) {
+    console.warn('读取云端背景失败：', error);
+    state.bg = { type: 'preset', css: DEFAULT_BG };
+  }
+  applyBg();
+  return false;
+}
+
+async function removeStoredBackground() {
+  backgroundImageUrl = null;
+  legacyBackgroundImage = null;
+  if (!authInfo.authenticated && authInfo.authEnabled) return;
+  try {
+    const response = await fetch('/api/background', { method: 'DELETE', cache: 'no-store' });
+    if (!response.ok && response.status !== 404) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(payload?.error || '删除旧背景失败');
+    }
+  } catch (error) {
+    console.warn('删除云端背景失败：', error);
+  }
+}
+
+function canvasToJpegBlob(canvas, quality = .86) {
+  return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+}
+
+async function compressBackgroundBlob(file) {
+  const image = new Image();
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error('无法读取这张背景图'));
+      image.src = objectUrl;
+    });
+    const maxSide = 1920;
+    const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+    let output = await canvasToJpegBlob(canvas, .86);
+    let quality = .78;
+    while (output && output.size > 1_650_000 && quality >= .44) {
+      output = await canvasToJpegBlob(canvas, quality);
+      quality -= .1;
+    }
+    if (!output) throw new Error('背景图片处理失败');
+    return output;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
   }
 }
 
@@ -462,10 +656,12 @@ function renderYearCountdown() {
 function renderRailPhoto() {
   const image = $('#railPhotoImage');
   const placeholder = $('#railPhotoPlaceholder');
+  const action = $('#railPhotoAction');
   if (!image || !placeholder) return;
   const hasPhoto = Boolean(state.railPhoto);
   image.hidden = !hasPhoto;
   placeholder.hidden = hasPhoto;
+  if (action) action.hidden = !hasPhoto;
   if (hasPhoto) image.src = state.railPhoto;
 }
 
@@ -493,64 +689,155 @@ async function loadRailPhoto() {
   }
 }
 
-function compactPhoto(file) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    const objectUrl = URL.createObjectURL(file);
-    image.onload = () => {
-      URL.revokeObjectURL(objectUrl);
-      // 统一以卡片中央为基准裁剪成正方形，显示区域不再被超长图片撑变形。
-      const cropSize = Math.min(image.naturalWidth, image.naturalHeight);
-      const sourceX = Math.max(0, Math.round((image.naturalWidth - cropSize) / 2));
-      const sourceY = Math.max(0, Math.round((image.naturalHeight - cropSize) / 2));
-      const maxSide = 960;
-      const scale = Math.min(1, maxSide / cropSize);
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(cropSize * scale));
-      canvas.height = canvas.width;
-      canvas.getContext('2d').drawImage(
-        image, sourceX, sourceY, cropSize, cropSize, 0, 0, canvas.width, canvas.height,
-      );
-
-      let quality = .82;
-      let dataUrl = canvas.toDataURL('image/jpeg', quality);
-      while (dataUrl.length > 950000 && quality > .45) {
-        quality -= .1;
-        dataUrl = canvas.toDataURL('image/jpeg', quality);
-      }
-      resolve(dataUrl);
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error('无法读取这张图片'));
-    };
-    image.src = objectUrl;
-  });
+function clampPhotoCrop() {
+  if (!photoCropState) return;
+  const stage = $('#photoCropStage');
+  const { width, height } = stage.getBoundingClientRect();
+  const renderedWidth = photoCropState.image.naturalWidth * photoCropState.scale;
+  const renderedHeight = photoCropState.image.naturalHeight * photoCropState.scale;
+  photoCropState.x = Math.min(0, Math.max(width - renderedWidth, photoCropState.x));
+  photoCropState.y = Math.min(0, Math.max(height - renderedHeight, photoCropState.y));
 }
 
-function setBgPreset(css) {
-  transientBgImage = null;
+function renderPhotoCropPreview() {
+  if (!photoCropState) return;
+  const image = $('#photoCropImage');
+  clampPhotoCrop();
+  image.style.width = `${photoCropState.image.naturalWidth * photoCropState.scale}px`;
+  image.style.height = `${photoCropState.image.naturalHeight * photoCropState.scale}px`;
+  image.style.transform = `translate(${photoCropState.x}px, ${photoCropState.y}px)`;
+  const percent = Math.round((photoCropState.scale / photoCropState.minScale) * 100);
+  $('#photoCropZoom').value = Math.min(300, Math.max(100, percent));
+  $('#photoCropZoomValue').textContent = `${Math.min(300, Math.max(100, percent))}%`;
+}
+
+function disposePhotoCropper() {
+  if (photoCropState?.objectUrl) URL.revokeObjectURL(photoCropState.objectUrl);
+  photoCropState = null;
+  photoDragState = null;
+  $('#photoCropImage').removeAttribute('src');
+}
+
+function closePhotoCropper() {
+  $('#photoCropOverlay').classList.remove('open');
+  disposePhotoCropper();
+}
+
+async function openPhotoCropper(file) {
+  if (!file.type.startsWith('image/')) throw new Error('请选择图片文件');
+  disposePhotoCropper();
+  const objectUrl = URL.createObjectURL(file);
+  const image = new Image();
+  try {
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error('无法读取这张图片'));
+      image.src = objectUrl;
+    });
+    $('#photoCropOverlay').classList.add('open');
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const stage = $('#photoCropStage');
+    const { width, height } = stage.getBoundingClientRect();
+    const minScale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
+    photoCropState = {
+      image,
+      objectUrl,
+      minScale,
+      scale: minScale,
+      x: (width - image.naturalWidth * minScale) / 2,
+      y: (height - image.naturalHeight * minScale) / 2,
+    };
+    $('#photoCropImage').src = objectUrl;
+    $('#photoRemove').hidden = !state.railPhoto;
+    renderPhotoCropPreview();
+  } catch (error) {
+    URL.revokeObjectURL(objectUrl);
+    throw error;
+  }
+}
+
+async function croppedPhotoBlob() {
+  if (!photoCropState) throw new Error('请先选择一张照片');
+  const stage = $('#photoCropStage');
+  const { width } = stage.getBoundingClientRect();
+  const outputSize = 960;
+  const multiplier = outputSize / width;
+  const canvas = document.createElement('canvas');
+  canvas.width = outputSize;
+  canvas.height = outputSize;
+  const context = canvas.getContext('2d');
+  context.drawImage(
+    photoCropState.image,
+    photoCropState.x * multiplier,
+    photoCropState.y * multiplier,
+    photoCropState.image.naturalWidth * photoCropState.scale * multiplier,
+    photoCropState.image.naturalHeight * photoCropState.scale * multiplier,
+  );
+  let blob = await canvasToJpegBlob(canvas, .84);
+  let quality = .74;
+  while (blob && blob.size > 1_080_000 && quality >= .44) {
+    blob = await canvasToJpegBlob(canvas, quality);
+    quality -= .1;
+  }
+  if (!blob) throw new Error('照片裁剪失败');
+  return blob;
+}
+
+async function uploadRailPhoto(blob) {
+  const response = await fetch('/api/photo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/jpeg' },
+    body: blob,
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.error || '照片上传失败');
+  state.railPhoto = `/api/photo?v=${Date.now()}`;
+  clearLegacyRailPhotoCache();
+  renderRailPhoto();
+}
+
+async function removeRailPhoto() {
+  const response = await fetch('/api/photo', { method: 'DELETE', cache: 'no-store' });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.error || '删除照片失败');
+  state.railPhoto = null;
+  clearLegacyRailPhotoCache();
+  renderRailPhoto();
+}
+
+async function setBgPreset(css) {
+  const hadImage = state.bg?.type === 'image' || Boolean(backgroundImageUrl || legacyBackgroundImage);
   state.bg = { type: 'preset', css };
   state.bgImage = null;
   save(); applyBg(); refreshPresetGrid();
+  if (hadImage) await removeStoredBackground();
 }
-function setBgColor(color) {
-  transientBgImage = null;
+async function setBgColor(color) {
+  const hadImage = state.bg?.type === 'image' || Boolean(backgroundImageUrl || legacyBackgroundImage);
   state.bg = { type: 'color', color };
   state.bgImage = null;
   save(); applyBg(); refreshPresetGrid();
+  if (hadImage) await removeStoredBackground();
 }
-function setBgImage(dataUrl, persist = true) {
-  if (!persist) {
-    transientBgImage = dataUrl;
-    applyBg();
-    return;
-  }
-  transientBgImage = null;
+
+async function uploadBackground(file) {
+  const bgHint = $('#bgHint');
+  bgHint.textContent = '正在压缩并上传背景…';
+  const blob = await compressBackgroundBlob(file);
+  const response = await fetch('/api/background', {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/jpeg' },
+    body: blob,
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.error || '背景上传失败');
+  legacyBackgroundImage = null;
+  backgroundImageUrl = `/api/background?v=${Date.now()}`;
   state.bg = { type: 'image', image: true };
-  state.bgImage = dataUrl;
-  if (persist) save();
+  state.bgImage = null;
+  save();
   applyBg();
+  bgHint.textContent = '背景已保存到云端。';
 }
 
 function refreshPresetGrid() {
@@ -1134,6 +1421,7 @@ function bindEvents() {
     const submit = e.currentTarget.querySelector('button[type="submit"]');
     submit.disabled = true;
     $('#authError').textContent = '';
+    $('#authError').classList.remove('auth-success');
     try {
       const response = await fetch('/api/auth/login', {
         method: 'POST',
@@ -1163,6 +1451,7 @@ function bindEvents() {
     const signup = $('#authSignup');
     signup.disabled = true;
     $('#authError').textContent = '';
+    $('#authError').classList.remove('auth-success');
     try {
       const response = await fetch('/api/auth/signup', {
         method: 'POST',
@@ -1190,26 +1479,68 @@ function bindEvents() {
     }
   });
 
+  $('#authForgot').addEventListener('click', () => {
+    void sendEmailAuthAction('/api/auth/recover', '若该邮箱已注册，重设密码邮件已发送。');
+  });
+  $('#authResend').addEventListener('click', () => {
+    void sendEmailAuthAction('/api/auth/resend-confirmation', '若账号尚未确认，确认邮件已重新发送。');
+  });
+  $('#authCancelReset').addEventListener('click', () => returnToLogin());
+  $('#authPasswordUpdate').addEventListener('click', async () => {
+    const password = $('#authNewPassword').value;
+    if (password.length < 8) {
+      $('#authError').classList.remove('auth-success');
+      $('#authError').textContent = '密码至少需要 8 位。';
+      return;
+    }
+    const button = $('#authPasswordUpdate');
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/auth/password', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || '修改密码失败');
+      $('#authNewPassword').value = '';
+      hideAuthOverlay();
+      await loadRemoteState();
+      alert('密码已更新。');
+    } catch (error) {
+      $('#authError').classList.remove('auth-success');
+      $('#authError').textContent = error.message || '修改密码失败，请重新申请链接。';
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   $('#accountButton').addEventListener('click', async () => {
     if (!authInfo.authEnabled) return;
     if (!authInfo.authenticated) {
-      showAuthOverlay();
+      returnToLogin();
       return;
     }
-    if (!window.confirm('确定退出当前账号吗？')) return;
+    $('#accountEmail').textContent = authInfo.user?.email || '当前账号';
+    $('#accountOverlay').classList.add('open');
+  });
+  $('#accountLogout').addEventListener('click', async () => {
+    if (window.confirm('确定退出当前账号吗？')) await logoutCurrentUser();
+  });
+  $('#accountDelete').addEventListener('click', async () => {
+    const phrase = window.prompt('此操作会永久删除账号和全部数据。请输入 DELETE 确认：');
+    if (phrase !== 'DELETE') return;
+    const button = $('#accountDelete');
+    button.disabled = true;
     try {
-      await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' });
+      const response = await fetch('/api/account', { method: 'DELETE', cache: 'no-store' });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || '注销账号失败');
+      await logoutCurrentUser('账号和全部数据已删除。');
+    } catch (error) {
+      alert(error.message || '注销账号失败，请稍后重试。');
     } finally {
-      remoteReady = false;
-      remoteSyncConflict = false;
-      clearTimeout(remoteSaveTimer);
-      remoteSaveTimer = null;
-      clearLocalStateCache();
-      resetStateForSignedOutUser();
-      renderCurrentState();
-      authInfo = { authenticated: false, authEnabled: true, user: null };
-      updateAccountButton(authInfo);
-      showAuthOverlay('已退出登录。');
+      button.disabled = false;
     }
   });
 
@@ -1745,13 +2076,18 @@ function bindEvents() {
     $('#moduleOpacityValue').textContent = `${Math.round(state.moduleOpacity * 100)}%`;
     $('#bgOverlay').classList.add('open');
   });
-  $$('[data-close]').forEach(b => b.addEventListener('click', () => $('#' + b.dataset.close).classList.remove('open')));
+  $$('[data-close]').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.close === 'photoCropOverlay') closePhotoCropper();
+    else $('#' + b.dataset.close).classList.remove('open');
+  }));
+  $('#photoCropOverlay').addEventListener('click', e => { if (e.target === $('#photoCropOverlay')) closePhotoCropper(); });
+  $('#accountOverlay').addEventListener('click', e => { if (e.target === $('#accountOverlay')) $('#accountOverlay').classList.remove('open'); });
   $('#bgOverlay').addEventListener('click', e => { if (e.target === $('#bgOverlay')) $('#bgOverlay').classList.remove('open'); });
-  $('#presetGrid').addEventListener('click', e => {
+  $('#presetGrid').addEventListener('click', async e => {
     const sw = e.target.closest('.preset-swatch');
-    if (sw) setBgPreset(sw.dataset.css);
+    if (sw) await setBgPreset(sw.dataset.css);
   });
-  $('#customColor').addEventListener('input', e => setBgColor(e.target.value));
+  $('#customColor').addEventListener('input', e => { void setBgColor(e.target.value); });
   $('#bgOpacity').addEventListener('input', e => {
     state.bgOpacity = Number(e.target.value) / 100;
     $('#bgOpacityValue').textContent = `${e.target.value}%`;
@@ -1762,27 +2098,25 @@ function bindEvents() {
     $('#moduleOpacityValue').textContent = `${e.target.value}%`;
     save(); applyBg();
   });
-  $('#btnRandom').addEventListener('click', () => {
+  $('#btnRandom').addEventListener('click', async () => {
     const p = BG_PRESETS[Math.floor(Math.random() * BG_PRESETS.length)];
-    setBgPreset(p.css);
+    await setBgPreset(p.css);
     $('#bgHint').textContent = `随机到了「${p.name}」`;
   });
-  $('#btnResetBg').addEventListener('click', () => {
-    setBgPreset(DEFAULT_BG);
+  $('#btnResetBg').addEventListener('click', async () => {
+    await setBgPreset(DEFAULT_BG);
     $('#bgHint').textContent = '已恢复默认背景';
   });
-  $('#bgFile').addEventListener('change', e => {
+  $('#bgFile').addEventListener('change', async e => {
     const f = e.target.files[0];
     if (!f) return;
-    if (f.size > 2.5 * 1024 * 1024) {
-      $('#bgHint').textContent = '图片超过 2.5MB,将仅在本次会话生效(不持久保存)';
-    } else {
-      $('#bgHint').textContent = '';
-    }
-    const reader = new FileReader();
-    reader.onload = () => setBgImage(reader.result, f.size <= 2.5 * 1024 * 1024);
-    reader.readAsDataURL(f);
     e.target.value = '';
+    try {
+      await uploadBackground(f);
+    } catch (error) {
+      console.warn('背景上传失败：', error);
+      $('#bgHint').textContent = error.message || '背景上传失败，请换一张图片后重试。';
+    }
   });
 
   $('#railPhotoCard').addEventListener('click', () => $('#railPhotoFile').click());
@@ -1791,23 +2125,66 @@ function bindEvents() {
     if (!file) return;
     e.target.value = '';
     try {
-      const photoDataUrl = await compactPhoto(file);
-      const photoBlob = await (await fetch(photoDataUrl)).blob();
-      const response = await fetch('/api/photo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'image/jpeg' },
-        body: photoBlob,
-      });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(payload?.error || '照片上传失败');
-      state.railPhoto = `/api/photo?v=${Date.now()}`;
-      clearLegacyRailPhotoCache();
-      renderRailPhoto();
+      await openPhotoCropper(file);
     } catch (error) {
       console.warn('照片处理失败：', error);
       alert(error.message || '无法上传这张照片，请换一张图片后重试。');
     }
   });
+  $('#photoCropSave').addEventListener('click', async () => {
+    const button = $('#photoCropSave');
+    button.disabled = true;
+    try {
+      await uploadRailPhoto(await croppedPhotoBlob());
+      closePhotoCropper();
+    } catch (error) {
+      console.warn('照片上传失败：', error);
+      alert(error.message || '照片上传失败，请稍后重试。');
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $('#photoRemove').addEventListener('click', async () => {
+    if (!window.confirm('确定移除这张照片吗？')) return;
+    const button = $('#photoRemove');
+    button.disabled = true;
+    try {
+      await removeRailPhoto();
+      closePhotoCropper();
+    } catch (error) {
+      alert(error.message || '删除照片失败，请稍后重试。');
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $('#photoCropZoom').addEventListener('input', e => {
+    if (!photoCropState) return;
+    const stage = $('#photoCropStage').getBoundingClientRect();
+    const oldWidth = photoCropState.image.naturalWidth * photoCropState.scale;
+    const oldHeight = photoCropState.image.naturalHeight * photoCropState.scale;
+    const centerX = (stage.width / 2 - photoCropState.x) / oldWidth;
+    const centerY = (stage.height / 2 - photoCropState.y) / oldHeight;
+    photoCropState.scale = photoCropState.minScale * (Number(e.target.value) / 100);
+    const nextWidth = photoCropState.image.naturalWidth * photoCropState.scale;
+    const nextHeight = photoCropState.image.naturalHeight * photoCropState.scale;
+    photoCropState.x = stage.width / 2 - centerX * nextWidth;
+    photoCropState.y = stage.height / 2 - centerY * nextHeight;
+    renderPhotoCropPreview();
+  });
+  $('#photoCropStage').addEventListener('pointerdown', e => {
+    if (!photoCropState) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    photoDragState = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, x: photoCropState.x, y: photoCropState.y };
+  });
+  $('#photoCropStage').addEventListener('pointermove', e => {
+    if (!photoCropState || !photoDragState || e.pointerId !== photoDragState.pointerId) return;
+    photoCropState.x = photoDragState.x + e.clientX - photoDragState.startX;
+    photoCropState.y = photoDragState.y + e.clientY - photoDragState.startY;
+    renderPhotoCropPreview();
+  });
+  ['pointerup', 'pointercancel'].forEach(type => $('#photoCropStage').addEventListener(type, e => {
+    if (photoDragState?.pointerId === e.pointerId) photoDragState = null;
+  }));
 
   /* --- 图标面板 --- */
   $('#emojiGrid').addEventListener('click', e => {
@@ -1832,7 +2209,13 @@ function bindEvents() {
 
   /* --- 键盘 --- */
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { closeModal(); $('#bgOverlay').classList.remove('open'); $('#iconOverlay').classList.remove('open'); }
+    if (e.key === 'Escape') {
+      closeModal();
+      closePhotoCropper();
+      $('#bgOverlay').classList.remove('open');
+      $('#iconOverlay').classList.remove('open');
+      $('#accountOverlay').classList.remove('open');
+    }
   });
 }
 
@@ -1851,7 +2234,9 @@ renderPresetGrid();
 tickClock();
 setInterval(tickClock, 1000);
 bindEvents();
-loadRemoteState();
+activateRecoveryFromUrl().then(recoveryActive => {
+  if (!recoveryActive) loadRemoteState();
+});
 window.addEventListener('pagehide', flushRemoteSave);
 window.addEventListener('resize', () => {
   arrangeMobileTodoPanel();

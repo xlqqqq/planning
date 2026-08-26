@@ -40,7 +40,30 @@
 
 ## 数据与隐私
 
-内容会自动保存到云端。同一账号在电脑、手机或不同网址登录时都会读取同一份计划数据；不同账号之间无法查看或修改彼此内容。切换账号时，点击右上角头像退出后重新登录即可。
+内容会自动保存到云端。同一账号在电脑、手机或不同网址登录时都会读取同一份计划数据；不同账号之间无法查看或修改彼此内容。切换账号时，点击右上角头像进入「账户与隐私」后退出即可。
+
+- 照片和自定义背景会分别存入该账号的私有 Storage；照片支持拖动、缩放裁剪后再保存，重复替换只覆盖同一个云端文件，不会累积旧图片。
+- 登录卡片提供「忘记密码」和「重发确认邮件」。头像菜单中可退出登录，或永久删除账号、计划与图片。
+
+## 公开部署补充
+
+除已有 Supabase 环境变量外，Vercel 需设置：
+
+```text
+PUBLIC_APP_URL=https://www.s5k8m2p7planning.icu
+SUPABASE_PHOTO_BUCKET=plan-media
+```
+
+在 Supabase Dashboard → Authentication → URL Configuration 中，将下面地址加入 **Redirect URLs**：
+
+```text
+https://www.s5k8m2p7planning.icu/**
+https://planning-opal-eta.vercel.app/**
+```
+
+忘记密码和确认邮件依赖 Supabase 的邮件服务。若启用了自定义 SMTP，需先确保 Sender address 已验证；否则页面会明确提示邮件暂时无法发送。
+
+应用已对登录、注册、邮件发送、图片上传和状态写入设置基础请求限流。它是 Vercel 单实例级保护；若未来流量明显增加，可再接入 Redis/Upstash 作为全局限流存储。
 
 ## 本地运行
 
