@@ -324,6 +324,7 @@ async function loadRemoteState() {
   if (!canLoad) return;
   remoteReady = false;
   let stateLoaded = false;
+  let initialStateCreated = false;
   try {
     const response = await fetch('/api/state', { cache: 'no-store' });
     const data = response.ok ? await response.json() : null;
@@ -337,11 +338,15 @@ async function loadRemoteState() {
       resetStateForNewUser();
       renderCurrentState();
       stateLoaded = true;
+      initialStateCreated = true;
     }
   } catch (error) {
     console.warn('未连接到服务端存档，使用浏览器本地备份。', error);
   } finally {
     remoteReady = true;
+    // 示例数据只在账号第一次没有云端存档时创建，并立即写入云端；
+    // 之后重新登录会始终读取自己的已保存数据。
+    if (initialStateCreated) await saveRemoteState();
     if (stateLoaded) save();
   }
 }
@@ -1762,13 +1767,6 @@ function bindEvents() {
   }, true);
 
   /* --- 背景面板 --- */
-  $('#btnDemo').addEventListener('click', () => {
-    const message = '加载示例会用示例年度目标、待办、旅行、投递和实验数据替换当前计划，确定继续吗？';
-    if (!window.confirm(message)) return;
-    resetStateForNewUser();
-    renderCurrentState();
-    save();
-  });
   $('#btnBg').addEventListener('click', () => {
     $('#bgOpacity').value = Math.round(state.bgOpacity * 100);
     $('#bgOpacityValue').textContent = `${Math.round(state.bgOpacity * 100)}%`;

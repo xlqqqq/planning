@@ -18,7 +18,7 @@ button{color:inherit}
 .site-title:hover,.site-title:focus{border-color:rgba(255,255,255,.65);background:rgba(255,255,255,.1)}
 .today{display:none}
 .today:after{display:none}
-.btn-bg,.btn-demo{padding:8px 13px;border:1px solid rgba(255,255,255,.25);border-radius:9px;background:rgba(255,255,255,.11);color:#fff;cursor:pointer}.btn-demo:hover,.btn-bg:hover{background:rgba(255,255,255,.2)}
+.btn-bg{padding:8px 13px;border:1px solid rgba(255,255,255,.25);border-radius:9px;background:rgba(255,255,255,.11);color:#fff;cursor:pointer}.btn-bg:hover{background:rgba(255,255,255,.2)}
 .top-bell{font-size:20px}.top-avatar{width:34px;height:34px;display:grid;place-items:center;border:0;border-radius:50%;background:rgba(142,96,181,.75);color:#fff;font-weight:600;cursor:pointer}
 
 /* 页面：桌面端全宽三列 */
@@ -127,7 +127,7 @@ button{color:inherit}
   /* 手机端使用独立的单列阅读顺序；桌面端网格完全不受影响。 */
   body{font-size:14px}
   .topbar{height:58px;min-height:58px;margin:8px 8px 10px;padding:0 11px;gap:8px;border-radius:14px}
-  .topbar-left,.topbar-right{gap:8px}.top-menu{font-size:21px}.site-title{max-width:calc(100% - 158px);font-size:16px;padding:2px 4px}.btn-bg,.btn-demo{width:34px;height:34px;padding:0;font-size:0}.btn-bg::after{content:"🎨";font-size:17px}.btn-demo::after{content:"☆";font-size:18px}.top-avatar{width:30px;height:30px}
+  .topbar-left,.topbar-right{gap:8px}.top-menu{font-size:21px}.site-title{max-width:calc(100% - 158px);font-size:16px;padding:2px 4px}.btn-bg{width:34px;height:34px;padding:0;font-size:0}.btn-bg::after{content:"🎨";font-size:17px}.top-avatar{width:30px;height:30px}
 
   .layout{margin:0 8px 12px;display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"rail" "annual" "calendar" "todo" "jobs" "experiments" "travel";grid-template-rows:auto;gap:8px}
   .main-grid{display:contents;grid-column:auto;grid-row:auto}
