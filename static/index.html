@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>2026 计划仪表盘</title>
-<link rel="stylesheet" href="/static/css/style.css?v=20260826public">
+<link rel="stylesheet" href="/static/css/style.css?v=20260909dashboard">
+<link rel="stylesheet" href="/static/css/dashboard-layout.css?v=20260909dashboard">
 </head>
 <body>
 
@@ -45,10 +46,16 @@
   </div>
   <div class="topbar-right">
     <button class="sync-status" id="syncStatus" type="button" hidden></button>
+    <button class="btn-layout" id="btnLayout" type="button" aria-pressed="false">调整布局</button>
     <button class="btn-bg" id="btnBg">♧ 更换背景</button>
     <button class="top-avatar" id="accountButton" type="button" title="账户">Z</button>
   </div>
 </header>
+<div class="layout-toolbar" id="layoutToolbar" hidden>
+  <span>拖动模块左上角调整位置，拖动右下角调整大小；布局自动保存。</span>
+  <button id="btnResetLayout" type="button">恢复默认布局</button>
+</div>
+<p class="visually-hidden" id="layoutAnnouncement" role="status" aria-live="polite"></p>
 
 <!-- 主体布局 -->
 <main class="layout">
@@ -59,11 +66,13 @@
       <span class="countdown-number"><strong id="yearCountdown">--</strong><span class="countdown-unit">天</span></span>
       <p id="countdownDate"></p>
     </section>
+    <div class="photo-module">
     <button class="rail-card photo-card" id="railPhotoCard" type="button" title="点击更换照片">
       <img id="railPhotoImage" alt="旅行照片" hidden>
       <span class="photo-placeholder" id="railPhotoPlaceholder">＋<small>点击放入照片</small></span>
       <span class="photo-action" id="railPhotoAction" hidden>更换照片</span>
     </button>
+    </div>
     <input type="file" id="railPhotoFile" accept="image/*" hidden>
   </aside>
   <section class="main-grid" id="mainGrid">
@@ -180,6 +189,8 @@
   </div>
 </div>
 
-<script src="/static/js/app.js?v=20260826public"></script>
+<script src="/static/js/dashboard-layout.js?v=20260909dashboard"></script>
+<script src="/static/js/jobs-export.js?v=20260909dashboard"></script>
+<script src="/static/js/app.js?v=20260909dashboard"></script>
 </body>
 </html>

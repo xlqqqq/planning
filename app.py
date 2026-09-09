@@ -5,15 +5,20 @@
 """
 import json
 import os
+import re
 from collections import defaultdict, deque
 from datetime import timedelta
 from functools import wraps
+from html import escape as escape_html
+from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from time import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
+from xml.etree.ElementTree import Element, SubElement, tostring
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from flask import Flask, Response, g, jsonify, request, send_from_directory, session
 
@@ -39,6 +44,11 @@ SUPABASE_PHOTO_BUCKET = os.environ.get('SUPABASE_PHOTO_BUCKET', 'plan-media')
 MAX_PHOTO_BYTES = 1_200_000
 MAX_BACKGROUND_BYTES = 1_800_000
 ALLOWED_IMAGE_MIME_TYPES = {'image/jpeg', 'image/png', 'image/webp'}
+MAX_JOBS_EXPORT_BYTES = 10 * 1024 * 1024
+JOBS_EXPORT_COLUMNS = (
+    ('company', '公司'), ('position', '岗位'), ('date', '投递日期'),
+    ('status', '状态'), ('writtenAt', '笔试时间'), ('interviewAt', '面试时间'),
+)
 
 # 轻量级基础限流。Vercel 的函数实例之间不共享内存，因此它不是 WAF 的替代品，
 # 但能阻挡同一实例上的暴力登录、邮件轰炸和异常上传。
@@ -670,6 +680,141 @@ def rail_photo():
 @require_user
 def user_background():
     return media_asset(background_object_path, BACKGROUND_FILE, MAX_BACKGROUND_BYTES, '背景图片')
+
+
+def jobs_export_rows(jobs):
+    """只导出用户看到的六个字段，兼容旧记录中的 role。"""
+    if not isinstance(jobs, list) or any(not isinstance(job, dict) for job in jobs):
+        raise ValueError('投递记录格式错误')
+    if len(jobs) > 1_048_575:
+        raise ValueError('投递记录超过 Excel 工作表的行数上限')
+    rows = [[label for _, label in JOBS_EXPORT_COLUMNS]]
+    for job in jobs:
+        row = []
+        for field, _ in JOBS_EXPORT_COLUMNS:
+            value = job.get(field)
+            if field == 'position' and not value:
+                value = job.get('role')
+            if value is None:
+                value = ''
+            if not isinstance(value, str):
+                raise ValueError('投递记录的字段必须是文本')
+            if len(value.encode('utf-16-le', errors='surrogatepass')) // 2 > 32_767:
+                raise ValueError('单个投递字段超过 Excel 支持的 32767 字符，请缩短后导出')
+            if field in ('writtenAt', 'interviewAt'):
+                value = value.replace('T', ' ', 1)
+            row.append(value)
+        rows.append(row)
+    return rows
+
+
+def jobs_markdown(rows):
+    def cell(value):
+        # 先转义用户 HTML 和 Markdown，再插入用于表格内换行的标签。
+        value = escape_html(value, quote=False)
+        value = re.sub(r'([\\`*_{}\[\]()|~])', r'\\\1', value)
+        return value.replace('\r\n', '\n').replace('\r', '\n').replace('\n', '<br>')
+
+    lines = ['# 简历投递记录', '', f'共 {len(rows) - 1} 条投递记录', '']
+    lines.append('| ' + ' | '.join(rows[0]) + ' |')
+    lines.append('| ' + ' | '.join(['---'] * len(rows[0])) + ' |')
+    lines.extend('| ' + ' | '.join(cell(value) for value in row) + ' |' for row in rows[1:])
+    return ('\n'.join(lines) + '\n').encode('utf-8', errors='replace')
+
+
+def jobs_xlsx(rows):
+    """使用标准 OOXML 压缩包导出真正的 .xlsx，所有单元格明确按文本保存。"""
+    sheet = Element('worksheet', xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main')
+    SubElement(sheet, 'dimension', ref=f'A1:F{len(rows)}')
+    views = SubElement(sheet, 'sheetViews')
+    view = SubElement(views, 'sheetView', workbookViewId='0')
+    SubElement(view, 'pane', ySplit='1', topLeftCell='A2', activePane='bottomLeft', state='frozen')
+    columns = SubElement(sheet, 'cols')
+    for index, width in enumerate((28, 30, 16, 14, 24, 24), 1):
+        SubElement(columns, 'col', min=str(index), max=str(index), width=str(width), customWidth='1')
+    data = SubElement(sheet, 'sheetData')
+    for row_index, values in enumerate(rows, 1):
+        row = SubElement(data, 'row', r=str(row_index))
+        for column_index, value in enumerate(values):
+            cell = SubElement(row, 'c', r=f'{chr(65 + column_index)}{row_index}',
+                              t='inlineStr', s='1' if row_index == 1 else '0')
+            # 转义 OOXML 文本转义串的字面值；不可用作 XML 字符的控制码使用 OOXML 转义。
+            value = re.sub(r'_x[0-9a-fA-F]{4}_', lambda match: '_x005F_' + match[0][1:], value)
+            value = re.sub(r'[\x00-\x08\x0b-\x1f\ufffe\uffff]',
+                           lambda match: f'_x{ord(match[0]):04X}_', value)
+            value = re.sub(r'[\ud800-\udfff]', '\ufffd', value)
+            SubElement(SubElement(cell, 'is'), 't', {'{http://www.w3.org/XML/1998/namespace}space': 'preserve'}).text = value
+    SubElement(sheet, 'autoFilter', ref=f'A1:F{len(rows)}')
+
+    parts = {
+        '[Content_Types].xml': '''<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+          <Default Extension="xml" ContentType="application/xml"/>
+          <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+          <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+          <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+        </Types>''',
+        '_rels/.rels': '''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+        </Relationships>''',
+        'xl/workbook.xml': '''<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="简历投递" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>''',
+        'xl/_rels/workbook.xml.rels': '''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+          <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+        </Relationships>''',
+        'xl/styles.xml': '''<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
+          <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+          <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+          <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+          <cellXfs count="2"><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="49" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/></cellXfs>
+          <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+        </styleSheet>''',
+        'xl/worksheets/sheet1.xml': tostring(sheet, encoding='utf-8', xml_declaration=True),
+    }
+    output = BytesIO()
+    with ZipFile(output, 'w', compression=ZIP_DEFLATED) as archive:
+        for path, content in parts.items():
+            archive.writestr(path, content.encode('utf-8') if isinstance(content, str) else content)
+    return output.getvalue()
+
+
+@app.post('/api/jobs/export/<export_format>')
+@rate_limit(30, 10 * 60, 'jobs-export')
+@require_user
+def export_jobs(export_format):
+    """导出当前浏览器的完整记录快照，无需等待自动保存，也不创建服务端文件。"""
+    if export_format not in ('xlsx', 'markdown'):
+        return json_response({'error': '请选择 Excel 或 Markdown 格式'}, 400)
+    if not request.is_json:
+        return json_response({'error': '请使用 JSON 格式提交投递记录'}, 415)
+    if request.content_length and request.content_length > MAX_JOBS_EXPORT_BYTES:
+        return json_response({'error': '导出数据过大，请减少单条记录的内容后重试'}, 413)
+    raw = request.stream.read(MAX_JOBS_EXPORT_BYTES + 1)
+    if len(raw) > MAX_JOBS_EXPORT_BYTES:
+        return json_response({'error': '导出数据过大，请减少单条记录的内容后重试'}, 413)
+    try:
+        payload = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return json_response({'error': '投递记录格式错误'}, 400)
+    if not isinstance(payload, dict):
+        return json_response({'error': '投递记录格式错误'}, 400)
+    try:
+        rows = jobs_export_rows(payload.get('jobs'))
+    except ValueError as error:
+        return json_response({'error': str(error)}, 400)
+
+    is_xlsx = export_format == 'xlsx'
+    extension = 'xlsx' if is_xlsx else 'md'
+    content_type = ('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                    if is_xlsx else 'text/markdown; charset=utf-8')
+    filename = quote(f'简历投递.{extension}')
+    return Response(jobs_xlsx(rows) if is_xlsx else jobs_markdown(rows), content_type=content_type, headers={
+        'Content-Disposition': f'attachment; filename="resume-applications.{extension}"; filename*=UTF-8\'\'{filename}',
+        'Cache-Control': 'private, no-store, max-age=0',
+    })
 
 
 @app.get('/api/state')

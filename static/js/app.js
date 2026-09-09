@@ -17,8 +17,16 @@ const store = {
 
 /* ================= 配置 ================= */
 const EMOJIS = ['🎯','📚','🚀','💪','💼','💰','🏠','🎨','🧘','🎸','🍳','🐶','🌱','🏆','🧠','✈️','🏝️','⛰️','🏔️','🌊','🏯','🎿','🚗','🏙️','🌋','🏜️','📷','🎬','🧪','🔧','📊','🎓','❤️','☀️','🌙','⭐','🌈','🎲','🍀','🔥'];
-const APP_NOW = new Date();
-const PLAN_TODAY = `${APP_NOW.getFullYear()}-${String(APP_NOW.getMonth() + 1).padStart(2, '0')}-${String(APP_NOW.getDate()).padStart(2, '0')}`;
+function localToday(now = new Date()) {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function todayCalendar(now = new Date()) {
+  return { year: now.getFullYear(), month: now.getMonth() + 1, selected: localToday(now) };
+}
+
+const PLAN_TODAY = localToday();
+let displayedToday = PLAN_TODAY;
 const INTERVIEW_STATUSES = ['一面', '二面', '三面', '四面', 'HR面'];
 const WRITTEN_TEST_STATUS = '笔试';
 const JOB_STATUSES = ['已投递', WRITTEN_TEST_STATUS, ...INTERVIEW_STATUSES, '未投递', 'Offer', '拒绝'];
@@ -124,14 +132,14 @@ function cloneDefault(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-const LOCAL_STATE_KEYS = ['titles', 'icons', 'bg', 'bgImage', 'bgOpacity', 'moduleOpacity', 'railPhoto', 'annual', 'calendar', 'lists', 'trips', 'travelPlans', 'activeTravelId', 'jobs', 'experiments', 'experimentProjects'].map(key => `plan.${key}`);
+const LOCAL_STATE_KEYS = ['titles', 'icons', 'bg', 'bgImage', 'bgOpacity', 'moduleOpacity', 'dashboardLayout', 'railPhoto', 'annual', 'calendar', 'lists', 'trips', 'travelPlans', 'activeTravelId', 'jobs', 'experiments', 'experimentProjects'].map(key => `plan.${key}`);
 
 function createSignedOutState() {
   return {
     titles: { ...DEFAULT_TITLES }, icons: {}, bg: { type: 'preset', css: DEFAULT_BG }, bgImage: null,
-    bgOpacity: 1, moduleOpacity: .68, railPhoto: null,
+    bgOpacity: 1, moduleOpacity: .68, railPhoto: null, dashboardLayout: {},
     annual: { target: '', goals: [], months: {} },
-    calendar: { year: APP_NOW.getFullYear(), month: APP_NOW.getMonth() + 1, selected: PLAN_TODAY },
+    calendar: todayCalendar(),
     lists: { todo: [] }, trips: [], travelPlans: [], activeTravelId: null,
     jobs: [], experiments: [], experimentProjects: [],
   };
@@ -160,10 +168,11 @@ function resetStateForNewUser() {
     bgImage: null,
     bgOpacity: 1,
     moduleOpacity: .68,
+    dashboardLayout: {},
     railPhoto: null,
     annual: cloneDefault(DEFAULT_ANNUAL),
-    calendar: { year: APP_NOW.getFullYear(), month: APP_NOW.getMonth() + 1, selected: PLAN_TODAY },
-    lists: cloneDefault(DEFAULT_CHECKLISTS),
+    calendar: todayCalendar(),
+    lists: { todo: DEFAULT_CHECKLISTS.todo.map(item => ({ ...item, date: localToday() })) },
     // 保留 trips 字段仅用于兼容旧云端存档；新旅行统一使用 travelPlans。
     trips: [],
     travelPlans: cloneDefault(DEFAULT_TRAVEL_PLANS),
@@ -212,8 +221,7 @@ state.experimentProjects.forEach(project => {
   if (!Array.isArray(project.experiments)) project.experiments = [];
 });
 ensureLinkedTodoOwners();
-const [todayYear, todayMonth] = PLAN_TODAY.split('-').map(Number);
-state.calendar = { ...state.calendar, year: todayYear, month: todayMonth, selected: PLAN_TODAY };
+state.calendar = todayCalendar();
 state.experimentProjects.forEach(project => project.experiments.forEach(experiment => {
   if (!experiment.startDate) {
     const [startDate, endDate] = parseExperimentDates(experiment.time);
@@ -230,6 +238,7 @@ function save() {
   store.set('plan.bgImage', null);
   store.set('plan.bgOpacity', state.bgOpacity);
   store.set('plan.moduleOpacity', state.moduleOpacity);
+  store.set('plan.dashboardLayout', state.dashboardLayout);
   store.set('plan.annual', state.annual);
   store.set('plan.calendar', state.calendar);
   store.set('plan.lists', state.lists);
@@ -248,7 +257,7 @@ function save() {
 function stateSnapshot() {
   return {
     titles: state.titles, icons: state.icons, bg: state.bg, bgImage: null,
-    bgOpacity: state.bgOpacity, moduleOpacity: state.moduleOpacity,
+    bgOpacity: state.bgOpacity, moduleOpacity: state.moduleOpacity, dashboardLayout: state.dashboardLayout,
     annual: state.annual, calendar: state.calendar, lists: state.lists, trips: state.trips,
     travelPlans: state.travelPlans, activeTravelId: state.activeTravelId, jobs: state.jobs,
     experiments: state.experiments, experimentProjects: state.experimentProjects,
@@ -340,6 +349,7 @@ async function saveImmediately(failureMessage) {
 }
 
 function restoreRemoteState(data) {
+  state.dashboardLayout = {};
   backgroundImageUrl = null;
   legacyBackgroundImage = typeof data.bgImage === 'string' && data.bgImage.startsWith('data:image/') ? data.bgImage : null;
   const fields = Object.keys(stateSnapshot());
@@ -348,7 +358,8 @@ function restoreRemoteState(data) {
   });
   if (!state.titles || typeof state.titles !== 'object') state.titles = { ...DEFAULT_TITLES };
   if (!state.icons || typeof state.icons !== 'object') state.icons = {};
-  if (!state.calendar || typeof state.calendar !== 'object') state.calendar = { year: todayYear, month: todayMonth, selected: PLAN_TODAY };
+  // 日历选中日期只是本次浏览的视图；登录或重新进入时始终显示本地当天。
+  state.calendar = todayCalendar();
   if (!state.lists || typeof state.lists !== 'object') state.lists = { ...DEFAULT_CHECKLISTS };
   if (!state.annual || typeof state.annual !== 'object') state.annual = { ...DEFAULT_ANNUAL };
   // 旧版本把背景 base64 写进 data；读到后仅作为一次性迁移源，绝不再写回数据库。
@@ -651,6 +662,8 @@ function renderYearCountdown() {
   if (value) value.textContent = days;
   const date = $('#countdownDate');
   if (date) date.textContent = `${nextYear.getFullYear()} 年 1 月 1 日`;
+  const heading = $('.countdown-card h3');
+  if (heading) heading.textContent = `距离 ${nextYear.getFullYear()} 年`;
 }
 
 function renderRailPhoto() {
@@ -872,7 +885,7 @@ function renderCards() {
     const action = m.id === 'annual'
       ? '<button class="section-add" data-open-annual-editor title="编辑年度计划">＋ 添加目标</button>'
       : m.id === 'jobs'
-        ? '<button class="section-add" data-open-jobs>＋ 添加投递</button>'
+        ? `${jobsExportButtons()}<button class="section-add" data-open-jobs>＋ 添加投递</button>`
         : `<button class="section-add" data-open-experiments>＋ 新建实验</button>`;
     card.innerHTML = m.id === 'calendar' ? `
       <div class="calendar-head">
@@ -896,9 +909,11 @@ function renderCards() {
     renderCardPreview(m.id);
   });
   arrangeMobileTodoPanel();
+  window.PlanDashboardLayout?.refresh();
 }
 
 function arrangeMobileTodoPanel() {
+  if ($('.layout')?.classList.contains('dashboard-layout')) return;
   const layout = $('.layout');
   const grid = $('#mainGrid');
   const sidePanel = $('#sidePanel');
@@ -953,6 +968,8 @@ function addAnnualGoal() {
 }
 
 /* ================= 渲染:侧栏 ================= */
+const widgetItemRecords = new WeakMap();
+
 function renderWidgetList(key) {
   const ul = $(`[data-list="${key}"]`);
   if (!ul) return;
@@ -967,11 +984,24 @@ function renderWidgetList(key) {
       ${it.time ? `<span class="item-time">${esc(it.time)}</span><span class="item-level level-${esc(it.level || '低')}">${esc(it.level || '低')}</span>` : ''}
       <button class="item-del" data-del title="删除">✕</button>
     </li>`).join('');
+  ul.querySelectorAll(':scope > li').forEach((row, index) => widgetItemRecords.set(row, items[index].item));
+}
+
+function commitWidgetItemText(key, text) {
+  const item = widgetItemRecords.get(text.closest('li'));
+  // 重排或删除后的旧节点仍可能触发失焦，不能再按旧数组下标写入其他事项。
+  if (!item || !(state.lists[key] || []).includes(item)) return;
+  const value = text.textContent.trim() || '未命名';
+  if (item.text !== value) {
+    item.text = value;
+    save();
+  }
+  text.textContent = value;
 }
 
 function updateTodoHeading() {
   const [year, month, day] = state.calendar.selected.split('-').map(Number);
-  const todayText = state.calendar.selected === PLAN_TODAY ? '（今日）' : '';
+  const todayText = state.calendar.selected === localToday() ? '（今日）' : '';
   const heading = $('[data-widget-title="todo"]');
   if (heading) heading.textContent = `待办事项 · ${year}.${month}.${day}${todayText}`;
 }
@@ -1062,7 +1092,7 @@ function syncTravelTodos(plan) {
   const nextIds = [];
   dates.forEach((date, index) => {
     const source = `travel:${plan.id}`;
-    const existing = todos.find(todo => todo.id === oldIds[index] || (todo.source === source && todo.date === date) || todo.id === `travel-${plan.id}-${date}`);
+    const existing = todos.find(todo => (oldIds[index] && todo.id === oldIds[index]) || (todo.source === source && todo.date === date) || todo.id === `travel-${plan.id}-${date}`);
     if (existing) {
       Object.assign(existing, { text: `${plan.destination || '未命名目的地'}旅行`, date, time: '09:00', level: '中', source });
       nextIds.push(existing.id);
@@ -1107,6 +1137,7 @@ function renderTravelCard() {
   if (!card) return;
   if (!plan) {
     card.innerHTML = `<div class="widget-head"><span class="widget-icon">✈</span><h3 class="travel-title">${esc(state.titles.travel || '旅行计划')}</h3><button class="section-add" data-open-travel>＋ 新建旅行</button></div><div class="travel-empty">还没有旅行计划，点击右上角“新建旅行”开始。</div>`;
+    window.PlanDashboardLayout?.refresh();
     return;
   }
   sortTravelChecklist(plan);
@@ -1120,12 +1151,30 @@ function renderTravelCard() {
   card.querySelector('[data-open-travel]').insertAdjacentHTML('beforebegin', '<button class="travel-export" data-open-travel-export title="导出为 PDF">⇩</button>');
   fitTravelPreview(card.querySelector('.travel-checks'));
   fitTravelPreview(card.querySelector('.travel-itinerary'));
+  window.PlanDashboardLayout?.refresh();
 }
 
 /* ================= 时钟 / 年度进度 ================= */
+function refreshTodayView(force = false, now = new Date()) {
+  const today = localToday(now);
+  if (!force && displayedToday === today) return;
+  displayedToday = today;
+  state.calendar = todayCalendar(now);
+  // 只更新还未编辑的新建表单默认值，保留用户填写的内容与已有记录的日期。
+  $$('[data-today-default]').forEach(input => {
+    if (input.value === input.dataset.todayDefault) input.value = today;
+    input.dataset.todayDefault = today;
+  });
+  renderCards();
+  updateTodoHeading();
+  renderWidgetList('todo');
+}
+
 function tickClock() {
+  const now = new Date();
+  refreshTodayView(false, now);
   const weekdays = ['日', '一', '二', '三', '四', '五', '六'];
-  $('#today').textContent = `${APP_NOW.getFullYear()}年${APP_NOW.getMonth() + 1}月${APP_NOW.getDate()}日  星期${weekdays[APP_NOW.getDay()]}`;
+  $('#today').textContent = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日  星期${weekdays[now.getDay()]}`;
   renderYearCountdown();
 }
 function isLeap(y) { return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; }
@@ -1177,14 +1226,19 @@ function renderAnnualBody() {
     </div>`;
 }
 
+function jobsExportButtons() {
+  return '<span class="jobs-export-actions"><button type="button" data-jobs-export="xlsx" title="下载全部投递记录为 Excel">↓ Excel</button><button type="button" data-jobs-export="markdown" title="下载全部投递记录为 Markdown">↓ Markdown</button></span>';
+}
+
 function renderJobsBody() {
   const jobs = state.jobs || [];
   $('#modalBody').innerHTML = `
+    <div class="jobs-export-toolbar"><span>导出全部 ${jobs.length} 条投递记录（含笔试、面试时间）</span>${jobsExportButtons()}</div>
     <h4>添加投递记录</h4>
     <div class="job-form" data-job-form>
       <input placeholder="公司名称" data-job-company>
       <input placeholder="岗位名称" data-job-position>
-      <input type="date" value="${state.calendar.selected}" data-job-date>
+      <input type="date" value="${localToday()}" data-today-default="${localToday()}" data-job-date>
       <select data-job-status>${jobStatusOptions('已投递')}</select>
       <button data-job-add>添加</button>
       <div class="job-schedule-fields">
@@ -1254,7 +1308,7 @@ function renderExperimentsBody() {
     <h4>新建项目</h4>
     <div class="project-form"><input placeholder="项目名称，例如 Unimatch" data-project-name-input><button data-project-add>添加项目</button></div>
     <h4>项目实验</h4>
-    <div class="project-editor-list">${projects.map(project => `<section class="project-editor"><div class="project-editor-head"><input value="${esc(project.name)}" data-project-id="${esc(project.id)}" data-project-title aria-label="项目名称"><button class="project-add-experiment" data-project-add-experiment="${esc(project.id)}">＋ 添加实验</button><button class="job-delete" data-project-delete="${esc(project.id)}" title="删除项目">×</button></div><div class="project-experiment-form" data-project-form="${esc(project.id)}" hidden><input placeholder="实验名称" data-experiment-name><input type="date" data-experiment-start aria-label="开始日期"><input type="date" data-experiment-end aria-label="结束日期"><input placeholder="实验计划" data-experiment-plan><input type="number" min="0" max="100" value="0" data-experiment-progress aria-label="进度"><input placeholder="备注" data-experiment-note><button data-experiment-add data-project-id="${esc(project.id)}">添加</button></div><div class="data-table experiment-modal-table"><div class="table-head"><span>实验名称</span><span>时间</span><span>计划</span><span>进度</span><span>备注</span><span></span></div>${project.experiments.map((experiment, index) => `<div class="table-row"><input class="experiment-cell-input" value="${esc(experiment.name)}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-field="name" aria-label="实验名称"><span class="experiment-date-range"><input type="date" value="${esc(experimentDates(experiment)[0] || '')}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-date-field="startDate" aria-label="开始日期"><span>至</span><input type="date" value="${esc(experimentDates(experiment)[1] || experimentDates(experiment)[0] || '')}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-date-field="endDate" aria-label="结束日期"></span><input class="experiment-cell-input" value="${esc(experiment.plan)}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-field="plan" aria-label="计划"><input class="experiment-cell-input" type="number" min="0" max="100" value="${Math.min(100, Math.max(0, Number(experiment.progress) || 0))}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-field="progress" aria-label="进度"><input class="experiment-cell-input" value="${esc(experiment.note)}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-field="note" aria-label="备注"><button class="job-delete" data-experiment-delete="${index}" data-project-id="${esc(project.id)}" title="删除实验">×</button></div>`).join('') || '<div class="job-empty">该项目暂无实验。</div>'}</div></section>`).join('') || '<div class="job-empty">先在上方创建一个项目。</div>'}</div>`;
+    <div class="project-editor-list">${projects.map(project => `<section class="project-editor"><div class="project-editor-head"><input value="${esc(project.name)}" data-project-id="${esc(project.id)}" data-project-title aria-label="项目名称"><button class="project-add-experiment" data-project-add-experiment="${esc(project.id)}">＋ 添加实验</button><button class="job-delete" data-project-delete="${esc(project.id)}" title="删除项目">×</button></div><div class="project-experiment-form" data-project-form="${esc(project.id)}" hidden><input placeholder="实验名称" data-experiment-name><input type="date" value="${localToday()}" data-today-default="${localToday()}" data-experiment-start aria-label="开始日期"><input type="date" value="${localToday()}" data-today-default="${localToday()}" data-experiment-end aria-label="结束日期"><input placeholder="实验计划" data-experiment-plan><input type="number" min="0" max="100" value="0" data-experiment-progress aria-label="进度"><input placeholder="备注" data-experiment-note><button data-experiment-add data-project-id="${esc(project.id)}">添加</button></div><div class="data-table experiment-modal-table"><div class="table-head"><span>实验名称</span><span>时间</span><span>计划</span><span>进度</span><span>备注</span><span></span></div>${project.experiments.map((experiment, index) => `<div class="table-row"><input class="experiment-cell-input" value="${esc(experiment.name)}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-field="name" aria-label="实验名称"><span class="experiment-date-range"><input type="date" value="${esc(experimentDates(experiment)[0] || '')}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-date-field="startDate" aria-label="开始日期"><span>至</span><input type="date" value="${esc(experimentDates(experiment)[1] || experimentDates(experiment)[0] || '')}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-date-field="endDate" aria-label="结束日期"></span><input class="experiment-cell-input" value="${esc(experiment.plan)}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-field="plan" aria-label="计划"><input class="experiment-cell-input" type="number" min="0" max="100" value="${Math.min(100, Math.max(0, Number(experiment.progress) || 0))}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-field="progress" aria-label="进度"><input class="experiment-cell-input" value="${esc(experiment.note)}" data-project-id="${esc(project.id)}" data-experiment-index="${index}" data-experiment-field="note" aria-label="备注"><button class="job-delete" data-experiment-delete="${index}" data-project-id="${esc(project.id)}" title="删除实验">×</button></div>`).join('') || '<div class="job-empty">该项目暂无实验。</div>'}</div></section>`).join('') || '<div class="job-empty">先在上方创建一个项目。</div>'}</div>`;
 }
 
 function findExperimentProject(id) {
@@ -1266,7 +1320,7 @@ function parseExperimentDates(range) {
   return parts.slice(0, 2).map(part => {
     const full = part.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/);
     const short = part.match(/^(\d{1,2})[./月-](\d{1,2})$/);
-    const year = full ? Number(full[1]) : APP_NOW.getFullYear();
+    const year = full ? Number(full[1]) : Number(PLAN_TODAY.slice(0, 4));
     const month = Number(full ? full[2] : short?.[1]);
     const day = Number(full ? full[3] : short?.[2]);
     const date = new Date(year, month - 1, day);
@@ -1316,7 +1370,7 @@ function syncExperimentTodos(project, experiment) {
     const text = `${project.name}-${experiment.name}`;
     const source = `experiment:${experiment.id}`;
     const existing = todos.find(todo =>
-      todo.id === previousIds[index]
+      (previousIds[index] && todo.id === previousIds[index])
       || (todo.source === source && todo.date === date)
       // 兼容旧版本已生成、但尚未记录 todoIds 的实验待办。
       || (!todo.source && String(todo.id || '').startsWith('experiment-') && todo.text === text && todo.date === date && todo.time === '09:00')
@@ -1347,7 +1401,7 @@ function openTravel() {
 }
 
 function renderTravelBody() {
-  $('#modalBody').innerHTML = `<h4>新建旅行</h4><div class="travel-create-form"><input placeholder="目的地" data-new-travel-destination><input type="date" data-new-travel-start><input type="date" data-new-travel-end><input placeholder="同行人" data-new-travel-companions><input placeholder="预算" data-new-travel-budget><button type="button" data-travel-create>新建旅行</button></div><h4>我的旅行</h4><div class="travel-plan-list">${state.travelPlans.map(plan => `<div class="travel-plan-row"><span>${esc(plan.destination)}　${esc(plan.startDate)} ～ ${esc(plan.endDate)}</span><button type="button" data-travel-select="${esc(plan.id)}">${plan.id === state.activeTravelId ? '当前' : '切换'}</button><button type="button" class="job-delete" data-travel-delete="${esc(plan.id)}" title="删除此旅行" aria-label="删除 ${esc(plan.destination || '旅行')}">×</button></div>`).join('') || '<p class="travel-manager-empty">暂无旅行</p>'}</div>`;
+  $('#modalBody').innerHTML = `<h4>新建旅行</h4><div class="travel-create-form"><input placeholder="目的地" data-new-travel-destination><input type="date" value="${localToday()}" data-today-default="${localToday()}" data-new-travel-start><input type="date" value="${localToday()}" data-today-default="${localToday()}" data-new-travel-end><input placeholder="同行人" data-new-travel-companions><input placeholder="预算" data-new-travel-budget><button type="button" data-travel-create>新建旅行</button></div><h4>我的旅行</h4><div class="travel-plan-list">${state.travelPlans.map(plan => `<div class="travel-plan-row"><span>${esc(plan.destination)}　${esc(plan.startDate)} ～ ${esc(plan.endDate)}</span><button type="button" data-travel-select="${esc(plan.id)}">${plan.id === state.activeTravelId ? '当前' : '切换'}</button><button type="button" class="job-delete" data-travel-delete="${esc(plan.id)}" title="删除此旅行" aria-label="删除 ${esc(plan.destination || '旅行')}">×</button></div>`).join('') || '<p class="travel-manager-empty">暂无旅行</p>'}</div>`;
 }
 
 function renderTravelChecklistBody() {
@@ -1423,6 +1477,22 @@ function isRadial(css) { return css.includes('radial'); }
 
 /* ================= 事件绑定 ================= */
 function bindEvents() {
+  document.addEventListener('click', async event => {
+    const button = event.target.closest('[data-jobs-export]');
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (button.disabled) return;
+    const buttons = $$('[data-jobs-export]');
+    buttons.forEach(item => { item.disabled = true; });
+    try {
+      await window.PlanJobsExport.download(state.jobs || [], button.dataset.jobsExport);
+    } catch (error) {
+      alert(error.message || '导出失败，请重试。');
+    } finally {
+      buttons.forEach(item => { item.disabled = false; });
+    }
+  }, true);
   /* --- Supabase 邮箱账户 --- */
   $('#authForm').addEventListener('submit', async e => {
     e.preventDefault();
@@ -1851,6 +1921,8 @@ function bindEvents() {
     form?.classList.toggle('is-written-test', status.value === WRITTEN_TEST_STATUS);
   });
   $('#modalBody').addEventListener('input', e => {
+    // 用户主动选过的日期在跨天后也保持原值。
+    if (e.target.matches('[data-today-default]')) delete e.target.dataset.todayDefault;
     const travelNotes = e.target.closest('[data-travel-notes-edit]');
     if (travelNotes) {
       const plan = activeTravelPlan();
@@ -1995,10 +2067,8 @@ function bindEvents() {
     w.addEventListener('blur', e => {
       const txt = e.target.closest('.item-text');
       if (!txt) return;
-      const i = txt.closest('li').dataset.i;
-      if (i === undefined) return; // 内联新增输入框没有 data-i,由它自己的回调处理
-      state.lists[key][+i].text = txt.textContent.trim() || '未命名';
-      save(); renderWidgetList(key);
+      // 内联新增行没有关联记录，由自身的回调保存；文字失焦不重绘列表，保留点击目标。
+      commitWidgetItemText(key, txt);
     }, true);
     w.addEventListener('keydown', e => {
       if (e.target.matches('input')) return; // 内联输入框由自身处理
@@ -2241,6 +2311,10 @@ save();
   renderTravelCard();
 renderRailPhoto();
 renderPresetGrid();
+window.PlanDashboardLayout.init({
+  read: () => state.dashboardLayout,
+  write: layout => { state.dashboardLayout = layout; save(); },
+});
 tickClock();
 setInterval(tickClock, 1000);
 bindEvents();
@@ -2248,6 +2322,14 @@ activateRecoveryFromUrl().then(recoveryActive => {
   if (!recoveryActive) loadRemoteState();
 });
 window.addEventListener('pagehide', flushRemoteSave);
+window.addEventListener('pageshow', event => {
+  if (event.persisted) refreshTodayView(true);
+  tickClock();
+});
+window.addEventListener('focus', tickClock);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') tickClock();
+});
 window.addEventListener('resize', () => {
   arrangeMobileTodoPanel();
   fitTravelPreview($('#travelCard .travel-checks'));
