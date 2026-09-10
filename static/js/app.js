@@ -126,6 +126,8 @@ let backgroundImageUrl = null;
 let legacyBackgroundImage = null;
 let photoCropState = null;
 let photoDragState = null;
+let jobsExportAnchor = null;
+let jobsExportBusy = false;
 
 /* ================= 持久化数据读写 ================= */
 function cloneDefault(value) {
@@ -871,6 +873,7 @@ function refreshPresetGrid() {
 
 /* ================= 渲染:模块卡片 ================= */
 function renderCards() {
+  closeJobsExportMenu();
   const grid = $('#mainGrid');
   const sidePanel = $('#sidePanel');
   // 手机端待办会临时位于 mainGrid 中；重绘卡片前先移出，避免被 innerHTML 清掉。
@@ -1227,10 +1230,33 @@ function renderAnnualBody() {
 }
 
 function jobsExportButtons() {
-  return '<span class="jobs-export-actions"><button type="button" data-jobs-export="xlsx" title="下载全部投递记录为 Excel">↓ Excel</button><button type="button" data-jobs-export="markdown" title="下载全部投递记录为 Markdown">↓ Markdown</button></span>';
+  return `<span class="jobs-export-actions"><button type="button" data-jobs-export-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="jobsExportMenu" title="下载投递记录" ${jobsExportBusy ? 'disabled' : ''}>↓ 下载</button></span>`;
+}
+
+function closeJobsExportMenu(restoreFocus = false) {
+  const menu = $('#jobsExportMenu');
+  if (menu) menu.hidden = true;
+  const anchor = jobsExportAnchor;
+  jobsExportAnchor = null;
+  anchor?.setAttribute('aria-expanded', 'false');
+  if (restoreFocus && anchor?.isConnected) anchor.focus({ preventScroll: true });
+}
+
+function openJobsExportMenu(anchor) {
+  closeJobsExportMenu();
+  jobsExportAnchor = anchor;
+  const menu = $('#jobsExportMenu');
+  menu.hidden = false;
+  anchor.setAttribute('aria-expanded', 'true');
+  const rect = anchor.getBoundingClientRect();
+  // 菜单挂在页面上，避免被可缩放卡片的 overflow:hidden 截断。
+  menu.style.left = `${Math.max(8, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, rect.bottom + menu.offsetHeight + 14 <= window.innerHeight ? rect.bottom + 6 : rect.top - menu.offsetHeight - 6)}px`;
+  menu.querySelector('button').focus({ preventScroll: true });
 }
 
 function renderJobsBody() {
+  closeJobsExportMenu();
   const jobs = state.jobs || [];
   $('#modalBody').innerHTML = `
     <div class="jobs-export-toolbar"><span>导出全部 ${jobs.length} 条投递记录（含笔试、面试时间）</span>${jobsExportButtons()}</div>
@@ -1477,20 +1503,42 @@ function isRadial(css) { return css.includes('radial'); }
 
 /* ================= 事件绑定 ================= */
 function bindEvents() {
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('#jobsExportMenu, [data-jobs-export-toggle]')) closeJobsExportMenu();
+  });
+  document.addEventListener('focusin', event => {
+    if (!event.target.closest('#jobsExportMenu, [data-jobs-export-toggle]')) closeJobsExportMenu();
+  });
+  document.addEventListener('scroll', event => {
+    if (!$('#jobsExportMenu').contains(event.target)) closeJobsExportMenu();
+  }, true);
+  window.addEventListener('resize', () => closeJobsExportMenu());
   document.addEventListener('click', async event => {
+    const toggle = event.target.closest('[data-jobs-export-toggle]');
+    if (toggle) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (toggle.disabled || jobsExportBusy) return;
+      if (jobsExportAnchor === toggle) closeJobsExportMenu(true);
+      else openJobsExportMenu(toggle);
+      return;
+    }
     const button = event.target.closest('[data-jobs-export]');
     if (!button) return;
     event.preventDefault();
     event.stopPropagation();
-    if (button.disabled) return;
-    const buttons = $$('[data-jobs-export]');
+    if (button.disabled || jobsExportBusy) return;
+    closeJobsExportMenu(true);
+    jobsExportBusy = true;
+    const buttons = $$('[data-jobs-export], [data-jobs-export-toggle]');
     buttons.forEach(item => { item.disabled = true; });
     try {
       await window.PlanJobsExport.download(state.jobs || [], button.dataset.jobsExport);
     } catch (error) {
       alert(error.message || '导出失败，请重试。');
     } finally {
-      buttons.forEach(item => { item.disabled = false; });
+      jobsExportBusy = false;
+      $$('[data-jobs-export], [data-jobs-export-toggle]').forEach(item => { item.disabled = false; });
     }
   }, true);
   /* --- Supabase 邮箱账户 --- */
@@ -2289,6 +2337,21 @@ function bindEvents() {
 
   /* --- 键盘 --- */
   document.addEventListener('keydown', e => {
+    if (jobsExportAnchor) {
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        if (e.key === 'Escape') e.preventDefault();
+        closeJobsExportMenu(true);
+        return;
+      }
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        e.preventDefault();
+        const options = $$('#jobsExportMenu button');
+        const index = options.indexOf(document.activeElement);
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? options.length - 1 : (index + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+        options[next].focus({ preventScroll: true });
+        return;
+      }
+    }
     if (e.key === 'Escape') {
       closeModal();
       closePhotoCropper();

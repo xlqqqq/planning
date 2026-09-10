@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>2026 计划仪表盘</title>
 <link rel="stylesheet" href="/static/css/style.css?v=20260909dashboard">
-<link rel="stylesheet" href="/static/css/dashboard-layout.css?v=20260909dashboard">
+<link rel="stylesheet" href="/static/css/dashboard-layout.css?v=20260910downloadmenu">
 </head>
 <body>
 
@@ -94,6 +94,11 @@
 
   <section class="travel-widget travel-section" id="travelCard"></section>
 </main>
+
+<div class="jobs-export-menu" id="jobsExportMenu" role="menu" aria-label="选择下载格式" hidden>
+  <button type="button" role="menuitem" tabindex="-1" data-jobs-export="xlsx"><span>Excel</span><small>.xlsx</small></button>
+  <button type="button" role="menuitem" tabindex="-1" data-jobs-export="markdown"><span>Markdown</span><small>.md</small></button>
+</div>
 
 <!-- 模块放大弹窗 -->
 <div class="overlay" id="modalOverlay">
@@ -191,6 +196,6 @@
 
 <script src="/static/js/dashboard-layout.js?v=20260909dashboard"></script>
 <script src="/static/js/jobs-export.js?v=20260909dashboard"></script>
-<script src="/static/js/app.js?v=20260909dashboard"></script>
+<script src="/static/js/app.js?v=20260910downloadmenu"></script>
 </body>
 </html>

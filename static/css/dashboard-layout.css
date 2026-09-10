@@ -35,6 +35,11 @@
 .jobs-export-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .jobs-export-actions button{padding:7px 9px;border:1px solid #d7c9e0;border-radius:8px;background:#f5eef9;color:#76518f;font-size:12px;cursor:pointer;white-space:nowrap}
 .jobs-export-actions button:disabled{opacity:.6;cursor:wait}
+.jobs-export-actions button[aria-expanded="true"]{border-color:#a180b8;background:#ece0f4}
+.jobs-export-menu{position:fixed;z-index:110;display:flex;flex-direction:column;gap:3px;width:174px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);overflow:auto;padding:5px;border:1px solid #ddd0e5;border-radius:11px;background:#fdfaff;box-shadow:0 10px 28px #50366430}
+.jobs-export-menu button{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px;border:0;border-radius:7px;background:transparent;color:#65477a;text-align:left;font-size:13px;cursor:pointer}
+.jobs-export-menu button:hover,.jobs-export-menu button:focus-visible{outline:none;background:#eee3f5}
+.jobs-export-menu small{color:#94859f;font-size:11px}
 .jobs-export-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px;color:#777380;font-size:12px}
 @container(max-width:1000px){.dashboard-layout .travel-layout{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(195px,1fr)}.dashboard-layout .travel-layout> *{height:auto}}
 @container(max-width:540px){.dashboard-layout .travel-layout{grid-template-columns:minmax(0,1fr);grid-auto-rows:195px}.dashboard-layout .travel-date-inputs{flex-wrap:wrap}.dashboard-layout .travel-date-inputs input{min-width:100px}.dashboard-layout .travel-layout> *{height:195px}}
