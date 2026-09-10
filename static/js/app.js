@@ -1230,7 +1230,7 @@ function renderAnnualBody() {
 }
 
 function jobsExportButtons() {
-  return `<span class="jobs-export-actions"><button type="button" data-jobs-export-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="jobsExportMenu" title="下载投递记录" ${jobsExportBusy ? 'disabled' : ''}>↓ 下载</button></span>`;
+  return `<span class="jobs-export-actions"><button type="button" data-jobs-export-toggle aria-label="下载投递记录" aria-haspopup="menu" aria-expanded="false" aria-controls="jobsExportMenu" title="下载投递记录" ${jobsExportBusy ? 'disabled' : ''}>↓</button></span>`;
 }
 
 function closeJobsExportMenu(restoreFocus = false) {
